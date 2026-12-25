@@ -11,6 +11,9 @@ export type Mail = {
   answer: string | null; model: string | null;
 };
 
+export const databaseBusy = (error: unknown) =>
+  error instanceof Error && "errcode" in error && (error.errcode === 5 || error.errcode === 6);
+
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export function alias(name: string) {
@@ -53,15 +56,15 @@ export class Mailbox {
     this.lock = open(dir, digest(owner) + ".lock");
     try {
       this.lock.exec("BEGIN IMMEDIATE");
-    } catch (error: any) {
+    } catch (error) {
       this.lock.close();
-      if (error.errcode === 5) throw Error("This peer session is already open.");
+      if (databaseBusy(error)) throw Error("This peer session is already open.");
       throw error;
     }
     try {
       this.db = open(dir, "mail.db");
       this.db.exec(`
-        PRAGMA busy_timeout = 500;
+        PRAGMA busy_timeout = 40;
         CREATE TABLE IF NOT EXISTS contacts(
           owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE, revision TEXT NOT NULL
         );
@@ -83,8 +86,8 @@ export class Mailbox {
   }
 
   close() {
-    this.db?.close();
-    this.lock.close();
+    if (this.db?.isOpen) this.db.close();
+    if (this.lock.isOpen) this.lock.close();
   }
 
   private write<T>(action: () => T) {
@@ -214,6 +217,7 @@ export class Mailbox {
   }
 
   interrupt() {
+    if (!this.db.isOpen) return; // Closed during generation; the next owner recovers instead.
     this.db.prepare(`UPDATE mail SET state='interrupted',updated=1,opened=0
       WHERE recipient=? AND state='started'`).run(this.owner);
   }
