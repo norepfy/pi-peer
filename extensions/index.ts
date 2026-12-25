@@ -6,8 +6,10 @@ import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { Answers, terms } from "./answers.ts";
+import { Chat, chatType, label, topic } from "./chat.ts";
+import { Turns, turnScope } from "./turns.ts";
 import * as copy from "./copy.ts";
-import { alias, databaseBusy, digest, Mailbox, peekContacts, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, digest, Mailbox, peekContacts, plain, unnamed, type ChatEvent, type Contact, type Mail } from "./mailbox.ts";
 
 const operations = ["list", "name", "tell", "ask", "inbox", "sent", "read", "reply"] as const;
 const parameters = Type.Object({
@@ -15,17 +17,17 @@ const parameters = Type.Object({
   name: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
   id: Type.Optional(Type.String()),
+  thread: Type.Optional(Type.String()),
   page: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 type Request = Static<typeof parameters>;
 
-const label = (owner: string, name: string) => name + "#" + owner.slice(0, 8);
-const contact = (c: Contact) => label(c.owner, c.name);
+const contact = (c: Pick<Contact, "owner" | "name">) => label(c.owner, c.name);
 function summary(m: Mail) {
   const from = label(m.sender, m.fromName);
   const to = label(m.recipient, m.toName);
   const source = m.state === "answered" ? (m.model ? " · brief via " + m.model : " · manual") : "";
-  return `${m.id} · ${from} → ${to} · ${m.kind} · ${m.state}${source}`;
+  return `${m.id} · ${from} → ${to} · ${m.kind} · ${m.state}${source} · thread ${topic(m)}`;
 }
 
 function body(m: Mail) {
@@ -40,6 +42,14 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
   const file = ctx.sessionManager.getSessionFile();
   const directory = join(getAgentDir(), "pi-peer");
   const answers = new Answers();
+  const turns = new Turns();
+  const chat = new Chat();
+  let policyRevision = 0;
+  function revoke() {
+    policyRevision++;
+    answers.revoke();
+    turns.revoke();
+  }
   let store: Mailbox | undefined;
   let timer: NodeJS.Timeout | undefined;
   let status: string | undefined;
@@ -55,18 +65,23 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     if (!store || closed) return;
     try {
       current();
-      const count = store.unread();
       const permit = answers.status(store, ctx);
       const name = store.self()?.name;
-      const next = [name ? `🏷️ ${name}` : count && "peer", count && `${count} unread`, permit]
+      const next = [name && `🪪 ${name}`, permit, turns.status(store)]
         .filter(Boolean).join(" · ") || undefined;
       if (status !== next) {
         ctx.ui.setStatus("pi-peer", next);
         status = next;
       }
-      if (checkAnswers) void answers.poll(pi, ctx, store, () => !prompts && ctx.isIdle() &&
-        !ctx.hasPendingMessages() && !ctx.ui.getEditorText()).catch(disable);
+      if (!checkAnswers || remote) return;
+      if (!prompts && ctx.isIdle()) chat.display(pi, ctx, store);
+      if (ready() && turns.poll(pi, store)) return;
+      void answers.poll(pi, ctx, store, ready).catch(disable);
     } catch (error) { disable(error); }
+  }
+
+  function ready() {
+    return !prompts && ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.ui.getEditorText();
   }
 
   function disable(error: unknown) {
@@ -86,12 +101,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     const input = prefix.trimStart();
     if (!/\s/.test(input)) {
       return copy.commands.flatMap(([op, args, description]) => {
-        const value = args.startsWith("<") ? op + " " : op;
+        const value = args.startsWith("<") || op === "reply" ? op + " " : op;
         return op.startsWith(input) && input !== value
           ? [{ value, label: (op + " " + args).trimEnd(), description }] : [];
       });
     }
-    const match = /^(tell|ask|permit)\s+(\S*)$/.exec(input);
+    const match = /^(tell|ask|permit|allow)\s+(\S*)$/.exec(input);
     if (!match) return null;
     const [, op, partial] = match;
     const key = partial.normalize("NFKC").toLowerCase();
@@ -100,9 +115,10 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
       if (!file || !existsSync(file)) return null;
       const me = owner();
       const rows = store?.contacts() ?? peekContacts(directory);
-      if (op === "permit" && rows.some(c => c.name.toLowerCase() === key)) return null;
+      const needsText = op === "ask" || op === "tell";
+      if (!needsText && rows.some(c => c.name.toLowerCase() === key)) return null;
       return rows.filter(c => c.owner !== me && c.name.toLowerCase().startsWith(key))
-        .map(c => ({ value: op + " " + c.name + (op === "permit" ? "" : " "), label: c.name }));
+        .map(c => ({ value: op + " " + c.name + (needsText ? " " : ""), label: c.name }));
     } catch { return null; } // Unavailable or busy; report errors only on submission.
   }
 
@@ -121,7 +137,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     closed = true;
     clearInterval(timer);
     if (status) ctx.ui.setStatus("pi-peer", undefined);
-    answers.revoke();
+    revoke();
     store?.close();
   }
 
@@ -130,17 +146,20 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
   }
 
-  async function approve(title: string, detail: string, signal?: AbortSignal) {
+  async function approve(title: string, detail: string, signal?: AbortSignal, offerResume = false) {
     free();
-    const preview = title + "\n" + detail;
+    const revision = policyRevision;
+    const preview = title + "\n" + detail + (offerResume && !remote
+      ? "\nOptional: resume once on reply (main model, tools, paid tokens; 30 min)." : "");
     if (remote) {
       await remote(preview, signal);
       free();
+      if (revision !== policyRevision) throw Error("Cancelled.");
       return;
     }
     // Reserve space for Pi's non-scrolling selector so Allow never authorizes unseen text.
     const { columns, rows } = process.stdout;
-    if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - 16) {
+    if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - (offerResume ? 17 : 16)) {
       throw Error(copy.previewError);
     }
     const resized = new AbortController();
@@ -148,17 +167,38 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     const guard = signal ? AbortSignal.any([signal, resized.signal]) : resized.signal;
     process.stdout.once("resize", cancel);
     try {
-      const result = await ctx.ui.select(preview, ["Cancel", "Allow"], { signal: guard, blockedKind: "permission" });
+      const resume = "Allow + resume once";
+      const choices = offerResume ? ["Cancel", "Allow", resume] : ["Cancel", "Allow"];
+      const result = await ctx.ui.select(preview, choices, { signal: guard, blockedKind: "permission" });
       current();
-      if (result !== "Allow" || guard.aborted) throw Error("Cancelled.");
+      if (!result || result === "Cancel" || !choices.includes(result) || guard.aborted || revision !== policyRevision) throw Error("Cancelled.");
+      return result === resume;
     } finally {
       process.stdout.off("resize", cancel);
     }
   }
 
+  async function choose(box: Mailbox, items: Mail[], title: string) {
+    if (!items.length) throw Error("No matching conversation.");
+    if (items.length === 1) return items[0];
+    if (remote) throw Error("Choose a specific message ID.");
+    free();
+    const options = items.map((m, i) => {
+      const peer = m.sender === box.owner ? label(m.recipient, m.toName) : label(m.sender, m.fromName);
+      return `${i + 1}. ${peer} · ${m.kind} · ${m.body.replaceAll("\n", " ").slice(0, 60)}`;
+    });
+    const selected = await ctx.ui.select(title, options);
+    current();
+    if (!selected || !options.includes(selected)) throw Error("Cancelled.");
+    return items[options.indexOf(selected)];
+  }
+
   async function action(request: Request, call?: { nonce: string; signal?: AbortSignal }) {
     const { op, name = "", id = "", text = "", page = 1 } = request;
     const box = mailbox();
+    if (request.thread !== undefined && (name || (op !== "ask" && op !== "tell" && op !== "reply"))) {
+      throw Error("Use a name or a thread, not both.");
+    }
     switch (op) {
       case "list":
         return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No peers yet. /peer name Alice";
@@ -170,17 +210,21 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
           if (box.self()?.revision !== before?.revision) throw Error("Peer name changed. Try again.");
         }
         box.name(value);
-        answers.revoke();
+        revoke();
         refresh();
         return label(box.owner, value);
       }
       case "tell":
       case "ask": {
-        const to = box.lookup(name);
+        const to = request.thread !== undefined ? box.thread(request.thread) : box.lookup(name);
         const payload = plain(text);
-        if (call) await approve(copy.sendWarning, `${op} → ${contact(to)}\n${payload}`, call.signal);
+        const preview = `${op} → ${contact(to)}${request.thread ? " · thread " + request.thread : ""}\n${payload}`;
+        const resume = call && await approve(copy.sendWarning, preview, call.signal, op === "ask");
         const key = box.send(to, op, payload, call?.nonce ?? randomUUID());
-        return summary(box.get(key));
+        if (resume && box.get(key).state === "delivered") turns.wait(key);
+        if (!call) return op === "ask" ? "Question delivered · /peer wait to resume on reply" : "Message delivered.";
+        const sent = box.get(key);
+        return summary(sent) + (sent.state === "delivered" && op === "ask" ? " · not yet answered" : "");
       }
       case "inbox":
       case "sent":
@@ -191,11 +235,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
         return body(box.read(id));
       }
       case "reply": {
-        const mail = box.get(id);
+        if (call && !id) throw Error("Reply with the specific message id.");
+        const mail = id ? box.get(id) : await choose(box, box.openMessages(), "Reply to which message?");
+        if (request.thread !== undefined && request.thread !== topic(mail)) throw Error("Wrong thread for this reply.");
         const payload = plain(text);
         if (call) await approve(copy.replyWarning, summary(mail) + "\n" + payload, call.signal);
-        box.respond(id, payload);
-        return summary(box.get(id));
+        box.respond(mail.id, payload);
+        return call ? summary(box.get(mail.id)) : "Message answered.";
       }
       default: throw Error("Unknown peer operation.");
     }
@@ -205,29 +251,64 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     const [, op = "list", target = "", text = ""] = /^(\S+)?(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(args.trim())!;
     if (op === "help") return copy.help;
     if (op === "revoke") {
-      answers.revoke();
-      return "Auto-answers off.";
+      revoke();
+      refresh();
+      return "Auto-answers and pending wake-ups off.";
     }
     if (text && !["tell", "ask", "reply"].includes(op)) return copy.help;
     if (op === "leave" && !target) {
       const box = mailbox();
-      answers.revoke();
+      revoke();
       box.leave();
       refresh();
       return "Unlisted.";
     }
-    if (op === "decline") {
-      const box = mailbox();
-      box.respond(target);
-      return summary(box.get(target));
+    if (op === "reply" && !/^[a-f0-9]{16}$/.test(target)) {
+      return action({ op, text: [target, text].filter(Boolean).join(" ") });
     }
-    if (op === "permit") {
+    if ((op === "ask" || op === "tell") && target === ".") {
+      const box = mailbox();
+      const root = await choose(box, box.topics(), "Continue which conversation?");
+      return action({ op, thread: root.id, text });
+    }
+    if (op === "decline" || op === "handle" || op === "wait") {
+      const box = mailbox();
+      const item = target ? box.get(target) :
+        await choose(box, box.openMessages(op === "wait", true), "Which question?");
+      if (item.kind !== "ask" || (item.sender === box.owner) !== (op === "wait")) throw Error("Wrong question.");
+      if (op === "decline") {
+        box.respond(item.id);
+        return "Question declined.";
+      }
+      const waiting = op === "wait";
+      if (!waiting && !ready()) throw Error("Finish the current turn or draft first.");
+      await approve(waiting ? copy.waitWarning : copy.handleWarning,
+        summary(item) + "\n" + turnScope + "\n" + item.body);
+      if (box.get(item.id).state !== "delivered") throw Error("Question is no longer pending.");
+      if (waiting) {
+        turns.wait(item.id);
+        refresh();
+        return "Will resume once on reply. /peer revoke to cancel.";
+      }
+      if (!ready()) throw Error("Finish the current turn or draft first.");
+      turns.handle(pi, box, item);
+      return "Sent to this session’s model.";
+    }
+    if (op === "allow" || op === "permit") {
       const box = mailbox();
       const sender = box.lookup(target);
       const model = ctx.model;
       if (!box.self()) throw Error("Set /peer name first.");
       if (!model || model.api === "pi-virtual") throw Error("Select a physical model first.");
       free();
+      if (op === "allow") {
+        await approve(copy.allowWarning, contact(sender) + "\n" + turnScope);
+        if (model !== ctx.model) throw Error("Model changed.");
+        turns.allow(box, sender);
+        answers.revoke();
+        refresh();
+        return "Wake once ← " + contact(sender) + ". /peer revoke to cancel.";
+      }
       const draft = await ctx.ui.editor("Shareable brief → " + contact(sender));
       if (!draft) return "Cancelled.";
       const brief = plain(draft, 2000);
@@ -235,6 +316,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
       await approve(copy.grantWarning, scope + "\n" + brief);
       if (model !== ctx.model) throw Error("Model changed.");
       answers.grant(box, sender, brief, model);
+      turns.revoke();
+      refresh();
       return "Auto-answers → " + scope;
     }
     const match = operations.find(key => key === op);
@@ -261,7 +344,10 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
   return {
     command, complete, close,
     prompt(delta: number) { prompts = Math.max(0, prompts + delta); },
-    modelChanged() { answers.revoke(); },
+    revoke,
+    render(ref: ChatEvent, expanded: boolean, theme: Parameters<Chat["render"]>[3]) {
+      if (store && !closed) return chat.render(store, ref, expanded, theme);
+    },
   };
 }
 
@@ -286,8 +372,11 @@ export default function peer(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => { active?.close(); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
-  pi.on("model_select", () => active?.modelChanged());
+  pi.on("model_select", () => active?.revoke());
+  pi.on("session_tree", () => active?.revoke());
   if (worker) return;
+  pi.registerEntryRenderer<ChatEvent>(chatType, (entry, { expanded }, theme) =>
+    entry.data && active?.render(entry.data, expanded, theme));
   pi.registerCommand("peer", {
     description: copy.commandDescription,
     getArgumentCompletions: prefix => active?.complete(prefix) ?? null,

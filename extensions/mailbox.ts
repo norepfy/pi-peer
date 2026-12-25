@@ -6,7 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 // Parentheses are outside the alias alphabet, so a contact cannot impersonate this marker.
 export const unnamed = "(unnamed)";
 export type Contact = { owner: string; name: string; revision: string };
+export type Thread = { owner: string; name: string; thread: string };
+export type ChatEvent = { id: string; event: "message" | "answered" | "declined" | "interrupted" };
 export type Mail = {
+  thread: string | null;
   id: string; sender: string; recipient: string; fromName: string; toName: string;
   kind: "tell" | "ask"; body: string; sent: number;
   state: "delivered" | "started" | "interrupted" | "answered" | "declined";
@@ -90,11 +93,46 @@ export class Mailbox {
         CREATE INDEX IF NOT EXISTS inbox ON mail(recipient, seq);
         CREATE INDEX IF NOT EXISTS outbox ON mail(sender, seq);
       `);
+      this.initChat();
       this.interrupt();
     } catch (error) {
       this.close();
       throw error;
     }
+  }
+
+  // Queue both sides in commit order, including replies to older questions.
+  // Only the owner consumes its own copy. Bodies never need copying into a Pi branch.
+  private initChat() {
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_events'").get()) return;
+    this.write(() => {
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_events'").get()) return;
+      this.db.exec(`
+        ALTER TABLE mail ADD COLUMN thread TEXT;
+        CREATE TABLE chat_events(
+          seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, id TEXT NOT NULL, event TEXT NOT NULL
+        );
+        CREATE INDEX pending_chat ON chat_events(owner,seq);
+        INSERT INTO chat_events(owner,id,event) SELECT recipient,id,'message' FROM mail WHERE opened=0 ORDER BY seq;
+        INSERT INTO chat_events(owner,id,event) SELECT sender,id,state FROM mail WHERE updated=1 ORDER BY seq;
+        CREATE TRIGGER chat_message AFTER INSERT ON mail BEGIN
+          INSERT INTO chat_events(owner,id,event) VALUES(NEW.sender,NEW.id,'message'),(NEW.recipient,NEW.id,'message');
+        END;
+        CREATE TRIGGER chat_result AFTER UPDATE OF state ON mail
+        WHEN NEW.state IN ('answered','declined','interrupted') AND NEW.state<>OLD.state BEGIN
+          INSERT INTO chat_events(owner,id,event) VALUES(NEW.sender,NEW.id,NEW.state),(NEW.recipient,NEW.id,NEW.state);
+        END;
+      `);
+    });
+  }
+
+  pending() {
+    return this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq LIMIT 20")
+      .all(this.owner) as (ChatEvent & { seq: number })[];
+  }
+
+  displayed(seq: number) {
+    this.db.prepare("DELETE FROM chat_events WHERE owner=? AND seq<=?").run(this.owner, seq);
   }
 
   close() {
@@ -149,21 +187,50 @@ export class Mailbox {
     return !!this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=?").get(contact.owner, contact.revision);
   }
 
-  send(to: Contact, kind: Mail["kind"], text: string, nonce: string) {
+  // A thread routes to the original participant, never to the current holder of an alias.
+  thread(id: string): Thread {
+    const root = this.get(id);
+    if (root.thread) throw Error("Expected the original thread ID.");
+    return root.sender === this.owner
+      ? { thread: id, owner: root.recipient, name: root.toName }
+      : { thread: id, owner: root.sender, name: root.fromName };
+  }
+
+  topics() {
+    return this.db.prepare(`SELECT * FROM mail WHERE (sender=? OR recipient=?) AND thread IS NULL
+      ORDER BY seq DESC LIMIT 20`).all(this.owner, this.owner) as Mail[];
+  }
+
+  openMessages(outgoing = false, questionsOnly = false) {
+    const side = outgoing ? "sender" : "recipient";
+    return this.db.prepare(`SELECT * FROM mail WHERE ${side}=? AND state IN ('delivered','interrupted')
+      ${questionsOnly ? "AND kind='ask'" : ""} ORDER BY seq DESC LIMIT 20`).all(this.owner) as Mail[];
+  }
+
+  send(to: Contact | Thread, kind: Mail["kind"], text: string, nonce: string) {
     const body = plain(text);
     return this.write(() => {
+      const thread = "thread" in to ? to.thread : null;
       const existing = this.db.prepare("SELECT * FROM mail WHERE sender=? AND nonce=?").get(this.owner, nonce) as Mail | undefined;
       if (existing) {
-        if (existing.recipient !== to.owner || existing.body !== body || existing.kind !== kind) {
+        if (existing.recipient !== to.owner || existing.body !== body || existing.kind !== kind || existing.thread !== thread) {
           throw Error("Conflicting peer request ID.");
         }
         return existing.id;
       }
-      const fromName = this.self()?.name ?? unnamed;
-      if (!this.matches(to) || to.owner === this.owner) throw Error("Contact changed; check /peer list.");
+      let fromName: string;
+      if ("thread" in to) {
+        const pinned = this.thread(to.thread);
+        if (pinned.owner !== to.owner || pinned.name !== to.name) throw Error("Thread participant changed.");
+        const root = this.get(to.thread);
+        fromName = root.sender === this.owner ? root.fromName : root.toName;
+      } else {
+        if (!this.matches(to) || to.owner === this.owner) throw Error("Contact changed; check /peer list.");
+        fromName = this.self()?.name ?? unnamed;
+      }
       const id = randomBytes(8).toString("hex");
-      this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, fromName, to.name, kind, body, Date.now());
+      this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent,thread)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, fromName, to.name, kind, body, Date.now(), thread);
       return id;
     });
   }
@@ -198,9 +265,15 @@ export class Mailbox {
 
   respond(id: string, answer?: string) {
     const { changes } = this.db.prepare(`UPDATE mail SET state=?,answer=?,model=NULL,updated=1,opened=1
-      WHERE recipient=? AND id=? AND kind='ask' AND state IN ('delivered','interrupted')`)
-      .run(answer === undefined ? "declined" : "answered", answer === undefined ? null : plain(answer), this.owner, id);
+      WHERE recipient=? AND id=? AND state IN ('delivered','interrupted') AND (kind='ask' OR ? IS NOT NULL)`)
+      .run(answer === undefined ? "declined" : "answered", answer === undefined ? null : plain(answer), this.owner, id, answer ?? null);
     if (!changes) throw Error("Not an open question in your inbox.");
+  }
+
+  nextQuestion(sender: Contact, since: number) {
+    return this.db.prepare(`SELECT * FROM mail WHERE recipient=? AND sender=? AND fromName=?
+      AND seq>? AND kind='ask' AND state='delivered' ORDER BY seq LIMIT 1`)
+      .get(this.owner, sender.owner, sender.name, since) as Mail | undefined;
   }
 
   // Snapshot the high-water mark at approval. A new grant never drains old mail.
@@ -211,10 +284,10 @@ export class Mailbox {
   start(sender: Contact, since: number, permit: string, briefHash: string, model: string) {
     return this.write(() => {
       if (!this.matches(sender)) return;
+      const item = this.nextQuestion(sender, since);
+      if (!item) return;
       return this.db.prepare(`UPDATE mail SET state='started',permit=?,briefHash=?,model=?
-        WHERE seq=(SELECT seq FROM mail WHERE recipient=? AND sender=? AND seq>? AND kind='ask'
-          AND state='delivered' ORDER BY seq LIMIT 1) RETURNING *`)
-        .get(permit, briefHash, model, this.owner, sender.owner, since) as Mail | undefined;
+        WHERE id=? RETURNING *`).get(permit, briefHash, model, item.id) as Mail;
     });
   }
 

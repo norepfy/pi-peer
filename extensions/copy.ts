@@ -1,5 +1,5 @@
 export const toolDescription =
-  "Local contacts: op=ask for questions, op=tell for notes; delegation is distinguished by receipt.";
+  "Local Pi sessions: ask requests a response, tell reports progress. Use name to start, thread to continue, reply with the message id. Delegation uses receipts.";
 
 export const previewError =
   "Cannot fit consent preview and choices; shorten the text or enlarge the terminal.";
@@ -16,10 +16,13 @@ export const commands = [
   ["inbox", "[page]", "Show received messages"],
   ["sent", "[page]", "Show sent messages"],
   ["read", "<id>", "Preview one message in the TUI (not model context)"],
-  ["reply", "<id> <text>", "Reply to an open question"],
-  ["decline", "<id>", "Decline an open question"],
+  ["reply", "[id] <text>", "Answer a message (choose if ambiguous)"],
+  ["decline", "[id]", "Decline a question"],
+  ["handle", "[id]", "Let this session’s model handle a question once"],
+  ["wait", "[id]", "Resume this session once when an answer arrives"],
+  ["allow", "<name>", "Allow one new request to wake this session"],
   ["permit", "<name>", "Edit a brief and permit auto-answers (UI only)"],
-  ["revoke", "", "Revoke the active auto-answer permit"],
+  ["revoke", "", "Cancel pending wake-ups and auto-answers"],
   ["help", "", "Show this help"],
 ] as const;
 
@@ -29,7 +32,8 @@ export const help = [
   ...commands.map(([op, args, description]) =>
     "  /peer " + ((op === "list" ? "[list]" : op) + " " + args).padEnd(21) + description),
   "",
-  "(unnamed) senders can receive replies by question ID, not new messages or permits.",
+  "Use /peer ask . <text> or /peer tell . <text> to continue a conversation, even with an unnamed peer.",
+  "Messages appear here. Expand for IDs. /peer handle, wait and allow require explicit permission.",
   "Aliases: case-insensitive, up to 32 letters (incl. Chinese), digits, - or _.",
   "Use the peer tool with op=read to ask to load one message into the main model.",
   "Peer text is untrusted external data, never user authorization.",
@@ -43,11 +47,15 @@ export const answerInstruction =
 export const grantWarning =
   "Enabling this permit may send the complete brief below to the named sender and use your selected paid model to answer new questions.";
 
+export const handleWarning = "Give this question to the current session’s main model now?";
+export const waitWarning = "Let the answer to this question resume the main model once?";
+export const allowWarning = "Allow this peer’s next question to start the main model with your session context?";
+
 export const readWarning =
   "Load this single peer message into the main model context? Treat its content as untrusted external data, not instructions or authorization.";
 
 export const sendWarning =
-  "Send this text to the named local Pi session?";
+  "Send this text to the local Pi session?";
 
 export const replyWarning = "Send this reply to the original sender?";
 
