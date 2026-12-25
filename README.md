@@ -13,7 +13,13 @@ Exchange messages and questions between named local Pi sessions in the same acco
 - Same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`)
 - A durable session file (send at least one ordinary prompt first)
 
-Load it locally in both sessions:
+Install it and reload both trusted TUI sessions:
+
+```sh
+pi install git:github.com/norepfy/pi-peer
+```
+
+Or load it temporarily in both sessions:
 
 ```sh
 pi -e /absolute/path/to/pi-peer/extensions/index.ts
@@ -52,7 +58,7 @@ Only model tool actions for alias changes, outbound sends, and reading a message
 
 ## Controlled auto-answer
 
-`/peer permit <name>` is UI-only. It opens an editor for the shareable brief, then shows a confirmation screen displaying the sender, selected model, and brief, with quota and duration shown separately.
+`/peer permit <name>` is UI-only. It opens an editor for the shareable brief, then shows a confirmation screen displaying the sender, selected model, and brief, with quota and duration shown separately. If the consent preview is too long for the terminal, it fails closed; resizing cancels it.
 
 - One revocable grant at a time, scoped to a single sender
 - Answers **new** questions only (up to 3 questions for 30 minutes)

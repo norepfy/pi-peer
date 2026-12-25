@@ -13,7 +13,13 @@
 - 相同的操作系统账号与 Pi 配置目录（`~/.pi/agent` 或 `PI_CODING_AGENT_DIR`）
 - 持久会话文件（至少已发送过一次普通提示）
 
-请在双方会话中本地加载：
+安装后请重载双方可信的 TUI 会话：
+
+```sh
+pi install git:github.com/norepfy/pi-peer
+```
+
+或临时在双方会话中加载：
 
 ```sh
 pi -e /absolute/path/to/pi-peer/extensions/index.ts
@@ -52,7 +58,7 @@ pi -e /absolute/path/to/pi-peer/extensions/index.ts
 
 ## 受控自动应答
 
-`/peer permit <name>` 仅限在 UI 中使用：先打开可分享摘要编辑器，再进入确认界面，展示发送方、选定模型、完整摘要，并单独列明配额与有效期。
+`/peer permit <name>` 仅限在 UI 中使用：先打开可分享摘要编辑器，再进入确认界面，展示发送方、选定模型、完整摘要，并单独列明配额与有效期。如果确认预览超出终端显示范围，将直接失败关闭；调整窗口大小会取消确认。
 
 - 同一时间仅保留一份针对单一发送方、可随时撤销的许可
 - 仅应答许可生效后的**新**问题（最多 3 次，有效期 30 分钟）
