@@ -1,0 +1,12 @@
+{
+  "name": "@norepfy/pi-peer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Exchange messages by name between local Pi sessions.",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": ["pi-package"],
+  "files": ["extensions"],
+  "pi": { "extensions": ["./extensions/index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.10.0" }
+}
