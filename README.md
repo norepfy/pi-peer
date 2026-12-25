@@ -54,7 +54,7 @@ One direct send per input. If several people ask, name one to reply; if that per
 
 **Optional entrances:** This works without a messaging app. With a compatible entrance such as [pi-lark](https://github.com/norepfy/pi-lark) 0.6.0+ with pi-peer 0.4.0+, only the final answer to a direct question from the admin DM returns there. Local inputs, progress and unrelated messages are not forwarded. Renaming and reading separate messages still require confirmation.
 
-The footer shows your alias (e.g. `😎 alice`) and active permissions. Ordinary messages appear in your local chat, not in the model prompt. Offline deliveries appear on resume. Expand messages for IDs; history commands still work.
+The footer shows your alias (e.g. `😎 alice`) and active permissions. The `[peer]` label marks local exchanges; a batch shares one label. The final summary looks like a normal assistant answer. Neither is added to the model prompt. Offline deliveries appear on resume. Expand messages for IDs; history commands still work.
 
 ### Involve the AI
 

@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { type ChatEvent, type Mail, type Mailbox, unnamed } from "./mailbox.ts";
 
 // Older transcripts contain a single reference, not an array.
@@ -49,20 +50,37 @@ export class Chat {
   }
 
   render(box: Mailbox, entry: ChatEntry, expanded: boolean, theme: Theme) {
-    const lines = events(entry).map(ref => this.line(box, ref, expanded, theme)).filter(Boolean);
-    if (!lines.length) return;
-    if (lines.length > 1) lines.unshift(theme.fg("accent", "Peer · " + lines.length + " updates"));
-    return new Text(lines.join("\n"), 0, 0);
+    const view = new Container();
+    const lines: string[] = [];
+    const flush = () => {
+      if (!lines.length) return;
+      const tag = theme.fg("customMessageLabel", theme.bold("[peer]"));
+      const body = lines.length === 1 ? lines[0]
+        : theme.fg("dim", lines.length + " messages") + "\n\n" + lines.join("\n\n");
+      if (view.children.length) view.addChild(new Spacer(1));
+      view.addChild(new Text(tag + " " + body, 1, 0));
+      lines.length = 0;
+    };
+    for (const ref of events(entry)) {
+      let mail: Mail;
+      try { mail = box.get(ref.id); } catch { continue; }
+      if (ref.event !== "final") {
+        lines.push(this.line(box, mail, ref, expanded, theme));
+        continue;
+      }
+      // Keep the local synthesis out of the count, even on replay of a mixed batch.
+      if (mail.sender !== box.owner) continue;
+      const answer = box.final(mail.id);
+      if (!answer) continue;
+      flush();
+      if (view.children.length) view.addChild(new Spacer(1));
+      view.addChild(new Markdown(answer, 1, 0, getMarkdownTheme()));
+    }
+    flush();
+    return view.children.length ? view : undefined;
   }
 
-  private line(box: Mailbox, ref: ChatEvent, expanded: boolean, theme: Theme) {
-    let m: Mail;
-    try { m = box.get(ref.id); } catch { return undefined; }
-    if (ref.event === "final") {
-      if (m.sender !== box.owner) return undefined;
-      const text = box.final(m.id);
-      return text ? theme.fg("accent", "Answer · " + m.toName) + "\n" + text : undefined;
-    }
+  private line(box: Mailbox, m: Mail, ref: ChatEvent, expanded: boolean, theme: Theme) {
     const original = ref.event === "message";
     const incoming = (m.recipient === box.owner) === original;
     const other = m.sender === box.owner ? m.toName : m.fromName;
@@ -71,10 +89,10 @@ export class Chat {
     const kind = original ? m.kind : ref.event === "answered" ? "reply" : ref.event;
     const header = theme.fg("accent", (incoming ? "← " : "→ ") + peer) + theme.fg("dim", " · " + kind);
     const content = original ? m.body : ref.event === "answered" ? m.answer : null;
-    const quote = original ? "" : theme.fg("dim", " · " + m.body.replaceAll("\n", " ").slice(0, 64));
+    const quote = original || (content && !expanded) ? "" : theme.fg("dim", " · " + m.body.replaceAll("\n", " ").slice(0, 64));
     const details = expanded ? theme.fg("dim", `\nthread ${topic(m)} · id ${m.id}`) : "";
-    const hint = incoming && original && m.state === "delivered" && m.kind === "ask"
+    const hint = expanded && incoming && original && m.state === "delivered" && m.kind === "ask"
       ? theme.fg("dim", "\n/peer reply <text> · /peer handle") : "";
-    return header + quote + (content ? "\n" + content : "") + hint + details;
+    return header + quote + (content ? "\n" + theme.fg("customMessageText", content) : "") + hint + details;
   }
 }
