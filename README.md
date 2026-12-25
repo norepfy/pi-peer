@@ -13,7 +13,7 @@ Exchange messages and questions between named local Pi sessions in the same acco
 - Same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`)
 - A durable session file (send at least one ordinary prompt first)
 
-Load it locally:
+Load it locally in both sessions:
 
 ```sh
 pi -e /absolute/path/to/pi-peer/extensions/index.ts
@@ -36,7 +36,7 @@ pi -e /absolute/path/to/pi-peer/extensions/index.ts
 /peer revoke             Revoke the active auto-answer permit
 ```
 
-Aliases are case-insensitive and hold up to 32 characters (letters including Chinese, digits, `-`, and `_`). Running `/peer name Alice` renames the current session without moving mail. `/peer leave` removes the alias from the directory while keeping existing mail in that session.
+Aliases are case-insensitive and hold up to 32 characters (letters including Chinese, digits, `-`, and `_`). Running `/peer name Alice` renames the current session without moving mail. `/peer leave` removes the alias from the directory while keeping existing mail in that session. A registered alias remains registered even while offline (the list does not show or detect presence) after a session exits, so run `/peer leave` before deleting a session.
 
 The footer shows the unread count and any active auto-answer permit without injecting unsolicited input into the model.
 
@@ -48,7 +48,7 @@ The `peer` tool supports `op` values `list`, `name`, `tell`, `ask`, `inbox`, `se
 - `text`: body for `tell`, `ask`, and `reply`
 - `id`: message ID for `read` and `reply`
 
-You always confirm alias changes, outbound sends, and reading a message into the main model context. `/peer read <id>` is a TUI-only preview; the `peer` tool with `op=read` is what asks to load that message into the main model. Peer text is never added to the live context automatically, and it never triggers commands or model turns on its own.
+Only model tool actions for alias changes, outbound sends, and reading a message into the main model context require confirmation; direct slash commands do not require an extra confirmation (aside from `/peer permit`'s consent screen). `/peer read <id>` is a TUI-only preview; the `peer` tool with `op=read` is what asks to load that message into the main model. Peer text is never added to the live context automatically, and it never triggers commands or regular model turns (auto-answer requires an active permit and runs only an isolated, tool-free reply).
 
 ## Controlled auto-answer
 
@@ -64,9 +64,10 @@ You always confirm alias changes, outbound sends, and reading a message into the
 
 ## Quick example
 
-1. In session A: `/peer name alice`, then `/peer permit bob` and confirm a short brief (tradeoff: the entire brief may be disclosed to `bob` and uses paid model quota).
-2. In session B: `/peer name bob`, then `/peer ask alice What is the plan?`
-3. Read the answer in session B: run `/peer inbox` to get the reply `<id>`, then `/peer read <id>` for a TUI-only preview (or call the `peer` tool with `op=read` and that `id` to confirm loading it into the main model).
+1. With `pi-peer` loaded in both sessions, run `/peer name alice` in session A and `/peer name bob` in session B.
+2. In session A, run `/peer permit bob` and confirm a short brief (tradeoff: the entire brief may be disclosed to `bob` and uses paid model quota).
+3. In session B, run `/peer ask alice What is the plan?`
+4. In session B, run `/peer sent` to find the original outbound question `<id>`, then `/peer read <id>` to preview the answer in the TUI (or call the `peer` tool with `op=read` and that `id` to confirm loading it into the main model).
 
 ## Boundaries & security
 

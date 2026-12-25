@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { Answers, terms } from "./answers.ts";
@@ -99,9 +100,24 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
 
   async function approve(title: string, detail: string, signal?: AbortSignal) {
     free();
-    const result = await ctx.ui.select(title + "\n" + detail, ["Cancel", "Allow"], { signal });
-    current();
-    if (result !== "Allow" || signal?.aborted) throw Error("Cancelled.");
+    // Pi's selector has no scrollback. Reserve space for its borders, choices, footer
+    // and hints; never let an off-screen Allow authorize unseen text.
+    const preview = title + "\n" + detail;
+    const { columns, rows } = process.stdout;
+    if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - 16) {
+      throw Error(copy.previewError);
+    }
+    const resized = new AbortController();
+    const cancel = () => resized.abort();
+    const guard = signal ? AbortSignal.any([signal, resized.signal]) : resized.signal;
+    process.stdout.once("resize", cancel);
+    try {
+      const result = await ctx.ui.select(preview, ["Cancel", "Allow"], { signal: guard, blockedKind: "permission" });
+      current();
+      if (result !== "Allow" || guard.aborted) throw Error("Cancelled.");
+    } finally {
+      process.stdout.off("resize", cancel);
+    }
   }
 
   async function action(request: Request, call?: { nonce: string; signal?: AbortSignal }) {
@@ -212,7 +228,9 @@ export default function peer(pi: ExtensionAPI) {
 
   let active: ReturnType<typeof start> | undefined;
   pi.on("session_start", (_, ctx) => {
-    if (ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile()) active = start(pi, ctx);
+    active?.close();
+    active = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile()
+      ? start(pi, ctx) : undefined;
   });
   pi.on("session_shutdown", () => { active?.close(); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));

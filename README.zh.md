@@ -13,7 +13,7 @@
 - 相同的操作系统账号与 Pi 配置目录（`~/.pi/agent` 或 `PI_CODING_AGENT_DIR`）
 - 持久会话文件（至少已发送过一次普通提示）
 
-请在本地加载：
+请在双方会话中本地加载：
 
 ```sh
 pi -e /absolute/path/to/pi-peer/extensions/index.ts
@@ -36,7 +36,7 @@ pi -e /absolute/path/to/pi-peer/extensions/index.ts
 /peer revoke             撤销当前的自动应答许可
 ```
 
-别名不区分大小写，最多 32 个字符（支持中文、字母、数字、`-` 和 `_`）。执行 `/peer name Alice` 可直接重命名当前会话，原有消息仍留在当前会话中。`/peer leave` 会从目录中移除别名，但保留本会话的历史消息。
+别名不区分大小写，最多 32 个字符（支持中文、字母、数字、`-` 和 `_`）。执行 `/peer name Alice` 可直接重命名当前会话，原有消息仍留在当前会话中。`/peer leave` 会从目录中移除别名，但保留本会话的历史消息。已登记的别名在会话退出后仍会保持登记状态，即使离线也如此（列表不显示或检测在线状态），因此删除会话前请先执行 `/peer leave`。
 
 底栏显示未读消息数及当前有效的自动应答许可，不会向模型注入未经请求的输入。
 
@@ -48,7 +48,7 @@ pi -e /absolute/path/to/pi-peer/extensions/index.ts
 - `text`：用于 `tell`、`ask`、`reply` 的正文
 - `id`：用于 `read`、`reply` 的消息编号
 
-修改别名、发送消息以及将消息读入主模型上下文均需你手动确认。`/peer read <id>` 仅在 TUI 中预览消息；`peer` 工具的 `op=read` 才会请求将该消息加载到主模型上下文。对方文本绝不会自动进入当前上下文，也不会自行触发命令或模型轮次。
+仅模型工具执行修改别名、发送消息及将消息读入主模型上下文时需手动确认；直接输入斜杠命令无需额外确认（`/peer permit` 的确认界面除外）。`/peer read <id>` 仅在 TUI 中预览消息；`peer` 工具的 `op=read` 才会请求将该消息加载到主模型上下文。对方文本绝不会自动进入当前上下文，也不会自行触发命令或常规模型轮次（自动应答需有有效许可，且仅执行隔离的无工具回复）。
 
 ## 受控自动应答
 
@@ -64,9 +64,10 @@ pi -e /absolute/path/to/pi-peer/extensions/index.ts
 
 ## 简短示例
 
-1. 在会话 A 中：执行 `/peer name alice`，再执行 `/peer permit bob` 并确认简短摘要（代价：完整摘要可能会披露给 `bob`，并消耗付费模型用量）。
-2. 在会话 B 中：执行 `/peer name bob`，再执行 `/peer ask alice What is the plan?`
-3. 在会话 B 中查看回复：运行 `/peer inbox` 获取回复 `<id>`，再用 `/peer read <id>` 在 TUI 中预览（或通过 `peer` 工具 `op=read` 传入该 `id`，经确认后加载到主模型）。
+1. 在双方会话中加载 `pi-peer` 后，先在会话 A 执行 `/peer name alice`，在会话 B 执行 `/peer name bob`。
+2. 在会话 A 执行 `/peer permit bob` 并确认简短摘要（代价：完整摘要可能会披露给 `bob`，并消耗付费模型用量）。
+3. 在会话 B 执行 `/peer ask alice What is the plan?`
+4. 在会话 B 运行 `/peer sent` 找到原外发问题的 `<id>`，再用 `/peer read <id>` 在 TUI 中预览回复（或通过 `peer` 工具 `op=read` 传入该 `id`，经确认后加载到主模型）。
 
 ## 边界与安全说明
 
