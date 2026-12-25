@@ -34,7 +34,7 @@ export class Turns {
     const p = this.incoming;
     if (p && (Date.now() >= p.until || !box.matches(p.sender))) this.incoming = undefined;
     for (const [id, until] of this.waiting) {
-      if (Date.now() >= until || ["declined", "interrupted"].includes(box.get(id).state)) this.waiting.delete(id);
+      if (Date.now() >= until || box.get(id).state === "declined") this.waiting.delete(id);
     }
     return [this.incoming && "wake once ← " + this.incoming.sender.name,
       this.waiting.size && `waiting · ${this.waiting.size}`].filter(Boolean).join(" · ");
@@ -55,11 +55,13 @@ export class Turns {
     const item = box.nextQuestion(p.sender, p.since);
     if (!item || !box.matches(p.sender)) return false;
     this.incoming = undefined;
+    if (item.state !== "delivered") return false;
     this.trigger(pi, item);
     return true;
   }
 
   handle(pi: ExtensionAPI, box: Mailbox, item: Mail) {
+    box.takeOver(item.id);
     const p = this.incoming;
     if (p && box.nextQuestion(p.sender, p.since)?.id === item.id) this.incoming = undefined;
     this.trigger(pi, item);

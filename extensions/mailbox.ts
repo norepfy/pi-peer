@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -20,6 +20,10 @@ export const databaseBusy = (error: unknown) =>
   error instanceof Error && "errcode" in error && (error.errcode === 5 || error.errcode === 6);
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+export const identity = (id: string, birth: string) => digest(JSON.stringify([id, birth]));
+export const pageSize = 20;
+export const canAnswer = (m: Mail) => m.state === "delivered" || m.state === "interrupted";
 
 export function alias(name: string) {
   const value = name.trim().normalize("NFKC");
@@ -49,9 +53,11 @@ function open(dir: string, file: string, readOnly = false) {
   return new DatabaseSync(path, { readOnly });
 }
 
-function acquire(dir: string, owner: string) {
+function acquire(dir: string, owner: string, probe = false) {
   const lock = open(dir, digest(owner) + ".lock");
   try {
+    // A real owner may briefly race an availability probe. Probes never wait.
+    if (!probe) lock.exec("PRAGMA busy_timeout = 50");
     lock.exec("BEGIN IMMEDIATE");
     return lock;
   } catch (error) {
@@ -60,22 +66,41 @@ function acquire(dir: string, owner: string) {
   }
 }
 
-// Until Pi creates the session file, only the live mailbox can own the name.
-// Probe its existing lock, not a PID that might survive reload or be reused.
-function abandoned(db: DatabaseSync, owner: string) {
-  const pending = db.prepare("SELECT file FROM provisional WHERE owner=?").get(owner);
+// A reused --session path is not proof that Pi persisted the original owner.
+// Read only the bounded JSONL header, never the transcript.
+function savedSession(file: string, owner: string) {
+  if (!existsSync(file)) return false;
+  try {
+    if (!lstatSync(file).isFile()) return false;
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(65536);
+      const bytes = readSync(fd, buf, 0, buf.length, 0);
+      const header = JSON.parse(buf.toString("utf8", 0, bytes).split("\n", 1)[0]);
+      return header.type === "session" && identity(header.id, header.timestamp) === owner;
+    } finally { closeSync(fd); }
+  } catch { return false; }
+}
+
+// A transient endpoint, named or anonymous, needs a live mailbox or a verified
+// session. Probe the owner lock, not a PID that can survive reload or be reused.
+function abandoned(db: DatabaseSync, owner: string, reclaim = false) {
+  const pending = db.prepare("SELECT file,reserved FROM transient WHERE owner=?").get(owner);
   if (!pending) return false;
-  const lock = acquire(dirname(db.location()!), owner);
-  if (!lock) return false;
-  try { return !existsSync(String(pending.file)); }
-  finally { lock.close(); }
+  if (reclaim && Number(pending.reserved) > Date.now()) return false;
+  if (!pending.file) return true;
+  const dir = dirname(db.location()!);
+  const lock = existsSync(join(dir, digest(owner) + ".lock")) ? acquire(dir, owner, true) : null;
+  if (lock === undefined) return false;
+  try { return !savedSession(String(pending.file), owner); }
+  finally { lock?.close(); }
 }
 
 function contacts(db: DatabaseSync) {
   const rows = db.prepare("SELECT * FROM contacts ORDER BY key").all() as Contact[];
   // Read-only completion can open a database before its first upgrade.
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='provisional'").get()) return rows;
-  const pending = new Set(db.prepare("SELECT owner FROM provisional").all().map(row => row.owner));
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transient'").get()) return rows;
+  const pending = new Set(db.prepare("SELECT owner FROM transient WHERE file IS NOT NULL").all().map(row => row.owner));
   return rows.filter(row => !pending.has(row.owner) || !abandoned(db, row.owner));
 }
 
@@ -106,9 +131,8 @@ export class Mailbox {
         CREATE TABLE IF NOT EXISTS contacts(
           owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE, revision TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS provisional(
-          owner TEXT PRIMARY KEY REFERENCES contacts(owner) ON DELETE CASCADE, file TEXT NOT NULL
-        );
+        CREATE TABLE IF NOT EXISTS transient(owner TEXT PRIMARY KEY, file TEXT, reserved INTEGER DEFAULT 0);
+        CREATE TEMP TABLE handled(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS mail(
           seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
           sender TEXT NOT NULL, recipient TEXT NOT NULL, fromName TEXT NOT NULL, toName TEXT NOT NULL,
@@ -121,8 +145,15 @@ export class Mailbox {
       `);
       this.initChat();
       this.interrupt();
-      if (sessionFile && !existsSync(sessionFile)) this.sessionFile = sessionFile;
-      else if (sessionFile) this.saved();
+      this.write(() => {
+        if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='provisional'").get()) {
+          this.db.exec("INSERT OR IGNORE INTO transient(owner,file) SELECT owner,file FROM provisional; DROP TABLE provisional");
+        }
+        if (sessionFile && !existsSync(sessionFile)) {
+          this.db.prepare("INSERT OR REPLACE INTO transient(owner,file) VALUES(?,?)").run(owner, sessionFile);
+          this.sessionFile = sessionFile;
+        } else if (sessionFile) this.saved();
+      });
     } catch (error) {
       this.close();
       throw error;
@@ -165,9 +196,17 @@ export class Mailbox {
 
   close(reloading = false) {
     try {
-      if (this.db?.isOpen && this.sessionFile && !reloading) {
-        if (!existsSync(this.sessionFile)) this.leave();
-        else this.saved();
+      if (this.db?.isOpen && this.sessionFile) {
+        this.checkSaved();
+        if (this.sessionFile) {
+          if (reloading) {
+            // Reserve the name, not delivery, across Pi's extension handoff.
+            this.db.prepare("UPDATE transient SET reserved=? WHERE owner=?").run(Date.now() + 30000, this.owner);
+          } else this.write(() => {
+            this.leave();
+            this.db.prepare("UPDATE transient SET file=NULL WHERE owner=?").run(this.owner);
+          });
+        }
       }
     } finally {
       if (this.db?.isOpen) this.db.close();
@@ -175,12 +214,15 @@ export class Mailbox {
     }
   }
 
+  get isOpen() { return this.db.isOpen; }
+  get temporary() { return !!this.sessionFile; }
+
   checkSaved() {
-    if (this.sessionFile && existsSync(this.sessionFile)) this.saved();
+    if (this.sessionFile && savedSession(this.sessionFile, this.owner)) this.saved();
   }
 
   private saved() {
-    this.db.prepare("DELETE FROM provisional WHERE owner=?").run(this.owner);
+    this.db.prepare("DELETE FROM transient WHERE owner=?").run(this.owner);
     this.sessionFile = undefined;
   }
 
@@ -217,14 +259,11 @@ export class Mailbox {
     this.write(() => {
       const taken = this.db.prepare("SELECT owner FROM contacts WHERE key=? AND owner<>?").get(key, this.owner);
       if (taken) {
-        if (!abandoned(this.db, String(taken.owner))) throw Error("Peer name already taken.");
+        if (!abandoned(this.db, String(taken.owner), true)) throw Error("Peer name already taken.");
         this.db.prepare("DELETE FROM contacts WHERE owner=?").run(taken.owner);
       }
       this.db.prepare(`INSERT INTO contacts VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
         name=excluded.name, key=excluded.key, revision=excluded.revision`).run(this.owner, name, key, randomUUID());
-      if (this.sessionFile && !existsSync(this.sessionFile)) {
-        this.db.prepare("INSERT OR REPLACE INTO provisional VALUES(?,?)").run(this.owner, this.sessionFile);
-      }
     });
   }
 
@@ -246,15 +285,17 @@ export class Mailbox {
       : { thread: id, owner: root.sender, name: root.fromName };
   }
 
-  topics() {
-    return this.db.prepare(`SELECT * FROM mail WHERE (sender=? OR recipient=?) AND thread IS NULL
-      ORDER BY seq DESC LIMIT 20`).all(this.owner, this.owner) as Mail[];
-  }
-
-  openMessages(outgoing = false, questionsOnly = false) {
-    const side = outgoing ? "sender" : "recipient";
-    return this.db.prepare(`SELECT * FROM mail WHERE ${side}=? AND state IN ('delivered','interrupted')
-      ${questionsOnly ? "AND kind='ask'" : ""} ORDER BY seq DESC LIMIT 20`).all(this.owner) as Mail[];
+  // One extra row tells the selector whether there is a next page.
+  choices(mode: "topic" | "reply" | "handle" | "wait" | "decline", offset: number) {
+    if (mode === "topic") {
+      return this.db.prepare(`SELECT * FROM mail WHERE (sender=? OR recipient=?) AND thread IS NULL
+        ORDER BY seq DESC LIMIT ? OFFSET ?`).all(this.owner, this.owner, pageSize + 1, offset) as Mail[];
+    }
+    const side = mode === "wait" ? "sender" : "recipient";
+    const states = mode === "wait" ? "'delivered','interrupted','started'" : "'delivered','interrupted'";
+    return this.db.prepare(`SELECT * FROM mail WHERE ${side}=? AND state IN (${states})
+      ${mode === "reply" ? "" : "AND kind='ask'"} ORDER BY kind,seq DESC LIMIT ? OFFSET ?`)
+      .all(this.owner, pageSize + 1, offset) as Mail[];
   }
 
   send(to: Contact | Thread, kind: Mail["kind"], text: string, nonce: string) {
@@ -272,6 +313,7 @@ export class Mailbox {
       if ("thread" in to) {
         const pinned = this.thread(to.thread);
         if (pinned.owner !== to.owner || pinned.name !== to.name) throw Error("Thread participant changed.");
+        this.requireEndpoint(to.owner);
         const root = this.get(to.thread);
         fromName = root.sender === this.owner ? root.fromName : root.toName;
       } else {
@@ -313,17 +355,33 @@ export class Mailbox {
     });
   }
 
-  respond(id: string, answer?: string) {
-    const { changes } = this.db.prepare(`UPDATE mail SET state=?,answer=?,model=NULL,updated=1,opened=1
-      WHERE recipient=? AND id=? AND state IN ('delivered','interrupted') AND (kind='ask' OR ? IS NOT NULL)`)
-      .run(answer === undefined ? "declined" : "answered", answer === undefined ? null : plain(answer), this.owner, id, answer ?? null);
-    if (!changes) throw Error("Not an open question in your inbox.");
+  private requireEndpoint(owner: string) {
+    if (abandoned(this.db, owner)) throw Error("Original session unavailable. Nothing sent.");
   }
 
-  nextQuestion(sender: Contact, since: number) {
-    return this.db.prepare(`SELECT * FROM mail WHERE recipient=? AND sender=? AND fromName=?
-      AND seq>? AND kind='ask' AND state='delivered' ORDER BY seq LIMIT 1`)
-      .get(this.owner, sender.owner, sender.name, since) as Mail | undefined;
+  respond(id: string, answer?: string) {
+    this.write(() => {
+      const row = this.db.prepare(`UPDATE mail SET state=?,answer=?,model=NULL,updated=1,opened=1
+        WHERE recipient=? AND id=? AND state IN ('delivered','interrupted') AND (kind='ask' OR ? IS NOT NULL)
+        RETURNING sender`)
+        .get(answer === undefined ? "declined" : "answered", answer === undefined ? null : plain(answer), this.owner, id, answer ?? null);
+      if (!row) throw Error("Not an open question in your inbox.");
+      if (answer !== undefined) this.requireEndpoint(String(row.sender));
+    });
+  }
+
+  // A manual handoff lasts for this connection. A later grant never covers old questions.
+  takeOver(id: string) {
+    this.db.prepare("INSERT OR IGNORE INTO handled VALUES(?)").run(id);
+  }
+
+  nextQuestion(sender: Contact, since: number, brief = false) {
+    // A one-shot wake belongs to the first ask, even if already declined or answered.
+    // Route by the verified owner, not a thread's historical display name.
+    const eligible = brief ? "AND state='delivered' AND id NOT IN (SELECT id FROM handled)" : "";
+    return this.db.prepare(`SELECT * FROM mail WHERE recipient=? AND sender=?
+      AND seq>? AND kind='ask' ${eligible} ORDER BY seq LIMIT 1`)
+      .get(this.owner, sender.owner, since) as Mail | undefined;
   }
 
   // Snapshot the high-water mark at approval. A new grant never drains old mail.
@@ -334,7 +392,7 @@ export class Mailbox {
   start(sender: Contact, since: number, permit: string, briefHash: string, model: string) {
     return this.write(() => {
       if (!this.matches(sender)) return;
-      const item = this.nextQuestion(sender, since);
+      const item = this.nextQuestion(sender, since, true);
       if (!item) return;
       return this.db.prepare(`UPDATE mail SET state='started',permit=?,briefHash=?,model=?
         WHERE id=? RETURNING *`).get(permit, briefHash, model, item.id) as Mail;

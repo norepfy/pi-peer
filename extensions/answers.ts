@@ -70,8 +70,10 @@ export class Answers {
         systemPrompt: answerInstruction,
         messages: [{ role: "user", content: JSON.stringify({ brief: p.brief, question: item.body }), timestamp: Date.now() }],
       }, { maxTokens: 512, maxRetries: 0, signal });
+      if (message.usage && box.isOpen) {
+        pi.appendUsage({ kind: "pi-peer", provider: message.provider, model: message.model, usage: message.usage });
+      }
       if (this.permit !== p) return;
-      pi.appendUsage({ kind: "pi-peer", provider: message.provider, model: message.model, usage: message.usage });
       if (message.stopReason !== "stop" || message.content.some(part => part.type === "toolCall")) throw Error();
       const answer = plain(message.content.filter(part => part.type === "text").map(part => part.text).join("\n"));
       box.finish(item.id, p.sender, answer, () => !signal.aborted && this.valid(p, ctx));

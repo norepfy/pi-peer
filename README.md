@@ -31,14 +31,14 @@ pi --peer-name alice
 pi --name "Build review" --peer-name backend
 ```
 
-The alias is available before the first prompt and independent of Pi’s `--name` title. It applies only to the session opened at launch, not on reload or when switching sessions. A name conflict leaves both aliases unchanged. If you exit before Pi saves the session, the alias is released. Once saved, it remains reachable offline.
+The alias is available before the first prompt and independent of Pi’s `--name` title. It applies only to the session opened at launch, not on reload or when switching sessions. A name conflict leaves both aliases unchanged. If you exit before Pi saves the session, the alias is released. Once saved, it remains reachable offline. Unsaved anonymous sessions also cannot recover replies after exit: send a normal prompt first if you need to resume later. Reload reserves an unsaved alias for up to 30 seconds.
 
 ### Example
 
 1. In A, run `/peer name alice` or ask “Set this session’s peer name to alice” and confirm the alias. This does not change the Pi session title.
 2. In B, run `/peer tell alice Build passed` or `/peer ask alice What is the plan?`. Try Tab after `/peer na` or `/peer ask al`.
 3. The question appears in A’s chat. Use `/peer tell . Checking` for progress or `/peer ask . Which version?` to clarify. The dot continues a conversation even with an unnamed sender.
-4. B uses `/peer reply v2` to answer the clarification. A then runs `/peer reply Tomorrow` to answer the original question. Choose the message if several are open. Progress and clarifications do not close the original question.
+4. B uses `/peer reply v2` to answer the clarification. A then runs `/peer reply Tomorrow` to answer the original question. Choose the message if several are open. Progress and clarifications do not close the original question. The paged selector lists questions first. Even a single remaining note needs an explicit selection.
 
 An unlisted sender appears as `(unnamed)#…`, a stable session label, not a contact or a privacy guarantee. To receive new messages or be granted auto-answers, set a name first.
 
@@ -48,8 +48,8 @@ The footer shows your alias (e.g. `😎 alice`) and active permissions. Ordinary
 
 ### Involve the AI
 
-- **Handle a question:** Use `/peer handle` and confirm a specific question. If both sessions have names, `/peer allow alice` can instead preapprove one new question from alice.
-- **Continue on answer:** In the asking session, confirm `/peer wait` after sending, or select **Allow + resume once** when the model asks. Only a final answer to that question resumes work, once. Reverse questions require separate permission.
+- **Handle a question:** Use `/peer handle` and confirm a specific question. If both sessions have names, `/peer allow alice` can instead preapprove the next question from alice. Answering or declining it never transfers permission to the next one. Handling a question excludes it from brief auto-answers. Long questions show a paged preview with consent on the last page only.
+- **Continue on answer:** In the asking session, confirm `/peer wait` after sending, or select **Allow + resume once** when the model asks. Only a final answer to that question resumes work, once. Reverse questions require separate permission. An interrupted brief response does not cancel an unexpired wait: reply manually or explicitly handle the question. No automatic retries.
 - A wake starts the main model with this session’s context and tools and may incur charges. It waits for idle with no draft or dialog. Permissions expire after 30 minutes. Cancel pending wakes and continuations with `/peer revoke`; renaming, leaving, switching model or branch, reloading or exiting also revokes them. No automatic retries on timeout or launching offline processes.
 
 ## Slash commands
