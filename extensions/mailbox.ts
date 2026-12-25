@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // Parentheses are outside the alias alphabet, so a contact cannot impersonate this marker.
@@ -49,8 +49,34 @@ function open(dir: string, file: string, readOnly = false) {
   return new DatabaseSync(path, { readOnly });
 }
 
+function acquire(dir: string, owner: string) {
+  const lock = open(dir, digest(owner) + ".lock");
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (!databaseBusy(error)) throw error;
+  }
+}
+
+// Until Pi creates the session file, only the live mailbox can own the name.
+// Probe its existing lock, not a PID that might survive reload or be reused.
+function abandoned(db: DatabaseSync, owner: string) {
+  const pending = db.prepare("SELECT file FROM provisional WHERE owner=?").get(owner);
+  if (!pending) return false;
+  const lock = acquire(dirname(db.location()!), owner);
+  if (!lock) return false;
+  try { return !existsSync(String(pending.file)); }
+  finally { lock.close(); }
+}
+
 function contacts(db: DatabaseSync) {
-  return db.prepare("SELECT * FROM contacts ORDER BY key").all() as Contact[];
+  const rows = db.prepare("SELECT * FROM contacts ORDER BY key").all() as Contact[];
+  // Read-only completion can open a database before its first upgrade.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='provisional'").get()) return rows;
+  const pending = new Set(db.prepare("SELECT owner FROM provisional").all().map(row => row.owner));
+  return rows.filter(row => !pending.has(row.owner) || !abandoned(db, row.owner));
 }
 
 // Completion may precede the first command. Never create or recover a mailbox while typing.
@@ -64,24 +90,24 @@ export class Mailbox {
   private lock: DatabaseSync;
   private db: DatabaseSync;
 
-  constructor(dir: string, owner: string) {
+  private sessionFile?: string;
+
+  constructor(dir: string, owner: string, sessionFile?: string) {
     this.owner = owner;
     // Only this owner may interpret a previously started job as interrupted.
     // Use a separate SQLite lock so SIGKILL releases ownership, not the shared mailbox.
-    this.lock = open(dir, digest(owner) + ".lock");
-    try {
-      this.lock.exec("BEGIN IMMEDIATE");
-    } catch (error) {
-      this.lock.close();
-      if (databaseBusy(error)) throw Error("This peer session is already open.");
-      throw error;
-    }
+    const lock = acquire(dir, owner);
+    if (!lock) throw Error("This peer session is already open.");
+    this.lock = lock;
     try {
       this.db = open(dir, "mail.db");
       this.db.exec(`
         PRAGMA busy_timeout = 40;
         CREATE TABLE IF NOT EXISTS contacts(
           owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE, revision TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS provisional(
+          owner TEXT PRIMARY KEY REFERENCES contacts(owner) ON DELETE CASCADE, file TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS mail(
           seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
@@ -95,6 +121,8 @@ export class Mailbox {
       `);
       this.initChat();
       this.interrupt();
+      if (sessionFile && !existsSync(sessionFile)) this.sessionFile = sessionFile;
+      else if (sessionFile) this.saved();
     } catch (error) {
       this.close();
       throw error;
@@ -135,9 +163,25 @@ export class Mailbox {
     this.db.prepare("DELETE FROM chat_events WHERE owner=? AND seq<=?").run(this.owner, seq);
   }
 
-  close() {
-    if (this.db?.isOpen) this.db.close();
-    if (this.lock.isOpen) this.lock.close();
+  close(reloading = false) {
+    try {
+      if (this.db?.isOpen && this.sessionFile && !reloading) {
+        if (!existsSync(this.sessionFile)) this.leave();
+        else this.saved();
+      }
+    } finally {
+      if (this.db?.isOpen) this.db.close();
+      if (this.lock.isOpen) this.lock.close();
+    }
+  }
+
+  checkSaved() {
+    if (this.sessionFile && existsSync(this.sessionFile)) this.saved();
+  }
+
+  private saved() {
+    this.db.prepare("DELETE FROM provisional WHERE owner=?").run(this.owner);
+    this.sessionFile = undefined;
   }
 
   private write<T>(action: () => T) {
@@ -162,7 +206,7 @@ export class Mailbox {
 
   lookup(name: string) {
     const row = this.db.prepare("SELECT * FROM contacts WHERE key=?").get(alias(name).toLowerCase()) as Contact | undefined;
-    if (!row) throw Error("Unknown local peer.");
+    if (!row || abandoned(this.db, row.owner)) throw Error("Unknown local peer.");
     if (row.owner === this.owner) throw Error("Choose another peer.");
     return row;
   }
@@ -171,11 +215,16 @@ export class Mailbox {
     const name = alias(input);
     const key = name.toLowerCase();
     this.write(() => {
-      if (this.db.prepare("SELECT 1 FROM contacts WHERE key=? AND owner<>?").get(key, this.owner)) {
-        throw Error("Peer name already taken.");
+      const taken = this.db.prepare("SELECT owner FROM contacts WHERE key=? AND owner<>?").get(key, this.owner);
+      if (taken) {
+        if (!abandoned(this.db, String(taken.owner))) throw Error("Peer name already taken.");
+        this.db.prepare("DELETE FROM contacts WHERE owner=?").run(taken.owner);
       }
       this.db.prepare(`INSERT INTO contacts VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
         name=excluded.name, key=excluded.key, revision=excluded.revision`).run(this.owner, name, key, randomUUID());
+      if (this.sessionFile && !existsSync(this.sessionFile)) {
+        this.db.prepare("INSERT OR REPLACE INTO provisional VALUES(?,?)").run(this.owner, this.sessionFile);
+      }
     });
   }
 
@@ -184,7 +233,8 @@ export class Mailbox {
   }
 
   matches(contact: Contact) {
-    return !!this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=?").get(contact.owner, contact.revision);
+    return !!this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=?").get(contact.owner, contact.revision)
+      && !abandoned(this.db, contact.owner);
   }
 
   // A thread routes to the original participant, never to the current holder of an alias.

@@ -37,7 +37,7 @@ function body(m: Mail) {
 
 type Authorize = (preview?: string, signal?: AbortSignal) => Promise<void>;
 
-function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
+function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize, reload = false) {
   const session = ctx.sessionManager.getSessionId();
   const file = ctx.sessionManager.getSessionFile();
   const directory = join(getAgentDir(), "pi-peer");
@@ -65,6 +65,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     if (!store || closed) return;
     try {
       current();
+      store.checkSaved();
       const permit = answers.status(store, ctx);
       const name = store.self()?.name;
       const next = [name && `😎 ${name}`, permit, turns.status(store)]
@@ -112,7 +113,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     const key = partial.normalize("NFKC").toLowerCase();
     try {
       current();
-      if (!file || !existsSync(file)) return null;
+      if (!file) return null;
       const me = owner();
       const rows = store?.contacts() ?? peekContacts(directory);
       const needsText = op === "ask" || op === "tell";
@@ -124,21 +125,21 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
 
   function mailbox() {
     current();
-    if (!file || !existsSync(file)) throw Error("Use a saved session. Send a normal prompt first.");
+    if (!file) throw Error("Use a persistent Pi session.");
     if (!store) {
-      store = new Mailbox(directory, owner());
+      store = new Mailbox(directory, owner(), file);
       timer = setInterval(() => refresh(true), 1000);
       timer.unref();
     }
     return store;
   }
 
-  function close() {
+  function close(reloading = false) {
     closed = true;
     clearInterval(timer);
     if (status) ctx.ui.setStatus("pi-peer", undefined);
     revoke();
-    store?.close();
+    store?.close(reloading);
   }
 
   function free() {
@@ -351,12 +352,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     },
   });
 
-  if (file && existsSync(file) && existsSync(join(directory, "mail.db"))) {
+  if (file && (reload || existsSync(file)) && existsSync(join(directory, "mail.db"))) {
     try { mailbox(); refresh(); } catch (error) { ctx.ui.notify(String(error), "warning"); }
   }
 
   return {
     command, complete, close,
+    name: (name: string) => action({ op: "name", name }),
     prompt(delta: number) { prompts = Math.max(0, prompts + delta); },
     revoke,
     render(ref: ChatEvent, expanded: boolean, theme: Parameters<Chat["render"]>[3]) {
@@ -370,10 +372,10 @@ export default function peer(pi: ExtensionAPI) {
   if (process.argv.some(arg => /^--delegation-socket(?:=|$)/.test(arg))) return;
 
   let active: ReturnType<typeof start> | undefined;
-  function activate(ctx: ExtensionContext, remote?: Authorize) {
+  function activate(ctx: ExtensionContext, remote?: Authorize, reload = false) {
     active?.close();
     active = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile()
-      ? start(pi, ctx, remote) : undefined;
+      ? start(pi, ctx, remote, reload) : undefined;
   }
   const worker = process.env.PI_LARK_WORKER === "1";
   if (worker) {
@@ -382,8 +384,19 @@ export default function peer(pi: ExtensionAPI) {
       const { ctx, authorize } = data as { ctx: ExtensionContext; authorize: Authorize };
       if (typeof authorize === "function") activate(ctx, authorize);
     });
-  } else pi.on("session_start", (_, ctx) => activate(ctx));
-  pi.on("session_shutdown", () => { active?.close(); active = undefined; });
+  } else {
+    pi.registerFlag("peer-name", { type: "string", description: "Set this session’s local peer alias at launch" });
+    pi.on("session_start", async (event, ctx) => {
+      activate(ctx, undefined, event.reason === "reload");
+      if (event.reason !== "startup") return;
+      const name = pi.getFlag("peer-name");
+      if (typeof name !== "string") return;
+      if (!active) return ctx.ui.notify("--peer-name needs a trusted, persistent Pi TUI.", "warning");
+      try { await active.name(name); }
+      catch (error) { ctx.ui.notify(`--peer-name: ${error}`, "error"); }
+    });
+  }
+  pi.on("session_shutdown", event => { active?.close(event.reason === "reload"); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
   pi.on("model_select", () => active?.revoke());

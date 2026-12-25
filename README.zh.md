@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-需要可信的终端界面（TUI）、Pi >= 1.10、Node.js >= 22.20、相同的操作系统账号与 Pi 配置目录（`~/.pi/agent` 或 `PI_CODING_AGENT_DIR`），以及持久会话文件（至少已发送过一次普通提示）。
+需要可信的终端界面（TUI）、Pi >= 1.10、Node.js >= 22.20、相同的操作系统账号与 Pi 配置目录（`~/.pi/agent` 或 `PI_CODING_AGENT_DIR`），并启用会话保存（不要使用 `--no-session`）。
 
 ```sh
 pi install npm:pi-buff-peer
@@ -23,6 +23,15 @@ pi install npm:pi-buff-peer
 仅选择一种来源（Git 备选，也是 `pibuff` 使用的来源：`pi install git:github.com/norepfy/pi-peer`）。切换来源前，请先在原安装范围移除旧来源（`pi remove npm:pi-buff-peer` 或 `pi remove git:github.com/norepfy/pi-peer`）。
 
 安装后重载双方可信的 TUI 会话。也可临时加载：`pi -e /absolute/path/to/pi-peer/extensions/index.ts`。
+
+### 启动时设名
+
+```sh
+pi --peer-name 小蓝
+pi --name "登录模块重构" --peer-name backend
+```
+
+无需发送第一条提示，其他会话就能按名字联系你。别名与 Pi 的 `--name` 标题互不影响，只在启动时设置一次，重载或切换会话不会重复设置。遇到重名时双方均保留原名。若在 Pi 保存会话前退出，名字会释放；保存后离线仍可收消息。
 
 ### 简短示例
 

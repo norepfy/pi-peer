@@ -14,7 +14,7 @@ Reach a local Pi session by name across projects in the same profile. Only the r
 
 ## Quick start
 
-Requires a trusted terminal UI (TUI), Pi >= 1.10, Node.js >= 22.20, the same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`), and a durable session file (send at least one ordinary prompt first).
+Requires a trusted terminal UI (TUI), Pi >= 1.10, Node.js >= 22.20, the same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`), and session persistence enabled (no `--no-session`).
 
 ```sh
 pi install npm:pi-buff-peer
@@ -23,6 +23,15 @@ pi install npm:pi-buff-peer
 Choose one source (Git alternative, also used by `pibuff`: `pi install git:github.com/norepfy/pi-peer`). Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
 
 Reload both trusted TUI sessions. To load temporarily instead: `pi -e /absolute/path/to/pi-peer/extensions/index.ts`.
+
+### Set a name at launch
+
+```sh
+pi --peer-name alice
+pi --name "Build review" --peer-name backend
+```
+
+The alias is available before the first prompt and independent of Pi’s `--name` title. It applies only to the session opened at launch, not on reload or when switching sessions. A name conflict leaves both aliases unchanged. If you exit before Pi saves the session, the alias is released. Once saved, it remains reachable offline.
 
 ### Example
 
