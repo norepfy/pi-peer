@@ -1,5 +1,11 @@
 # pi-peer
 
+## [0.4.0]
+
+- Ask a named session in your own words and receive a final answer automatically. Direct exchanges no longer need per-step confirmations. Separate reads, alias changes and sensitive actions still require approval.
+- Messages received while working appear in one ordered update when idle. Reply targets remain separate.
+- Compatible chat entrances can return that final answer to the original conversation without forwarding local activity. Local use requires no other extension.
+
 ## [0.3.0]
 
 - Conversations and replies now appear in the local chat instead of an unread counter. Continue a topic with `/peer ask .` or `/peer tell .`; `/peer reply` offers a choice if needed.

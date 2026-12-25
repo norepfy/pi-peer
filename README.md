@@ -33,7 +33,15 @@ pi --name "Build review" --peer-name backend
 
 The alias is available before the first prompt and independent of Pi’s `--name` title. It applies only to the session opened at launch, not on reload or when switching sessions. A name conflict leaves both aliases unchanged. If you exit before Pi saves the session, the alias is released. Once saved, it remains reachable offline. Unsaved anonymous sessions also cannot recover replies after exit: send a normal prompt first if you need to resume later. Reload reserves an unsaved alias for up to 30 seconds.
 
-### Example
+### Ask once
+
+In A, say “Ask B how the tests are going”. B sees the question and can say “Reply to the last Pi session: all tests passed” or enter `/peer reply all tests passed`. A combines the answer with your original request and reports back. No polling, IDs or per-message confirmations. Only B needs a name. A name alone grants neither tool access nor unattended answering; B can opt in to brief responses below.
+
+For a direct send, the selected model separately extracts a quote from your current input alone. Only matching destinations and verbatim text can be sent without preview; if the intent is unclear, review the preview or use a command. Once the matching answer arrives, A uses the selected model when idle to summarize only the original request, peer, question and answer. No tools or history. This may cost tokens. Waits expire in 30 minutes or on reload/exit (messages remain in saved sessions); cancel with `/peer revoke`. Progress and clarifications do not trigger a summary. Other bodies, inferred recipients and model-added details still need review.
+
+Messages that arrive while Pi is working appear together in one ordered update when it is idle. Each keeps its sender and reply target. If a different peer has since written, specify who you mean rather than relying on “the last one”.
+
+### Command example
 
 1. In A, run `/peer name alice` or ask “Set this session’s peer name to alice” and confirm the alias. This does not change the Pi session title.
 2. In B, run `/peer tell alice Build passed` or `/peer ask alice What is the plan?`. Try Tab after `/peer na` or `/peer ask al`.
@@ -42,7 +50,9 @@ The alias is available before the first prompt and independent of Pi’s `--name
 
 An unlisted sender appears as `(unnamed)#…`, a stable session label, not a contact or a privacy guarantee. To receive new messages or be granted auto-answers, set a name first.
 
-**Lark / Feishu:** With [pi-lark](https://github.com/norepfy/pi-lark) ≥ 0.5.0 and this extension loaded in the worker, the bot admin can DM “Ask the local Pi peer alice for the plan” and later “Check alice’s reply.” Confirm each send, alias change or message read on the original DM card. No automatic forwarding, group access or remote auto-answer grants.
+One direct send per input. If several people ask, name one to reply; if that person has several open questions, select the question. Tool-selected threads not identified in the request still require review.
+
+**Optional entrances:** This works without a messaging app. With a compatible entrance such as [pi-lark](https://github.com/norepfy/pi-lark) 0.6.0+ with pi-peer 0.4.0+, only the final answer to a direct question from the admin DM returns there. Local inputs, progress and unrelated messages are not forwarded. Renaming and reading separate messages still require confirmation.
 
 The footer shows your alias (e.g. `😎 alice`) and active permissions. Ordinary messages appear in your local chat, not in the model prompt. Offline deliveries appear on resume. Expand messages for IDs; history commands still work.
 
@@ -81,7 +91,7 @@ Aliases are case-insensitive and hold up to 32 characters (letters including Chi
 
 ## Agent tool & controlled auto-answer
 
-- **`peer` tool:** Start with `name`, continue with `thread` for `ask` / `tell`, and use the specific message `id` for `reply`. Publishing aliases, sending and loading bodies require confirmation. If a model mistakes progress for a final answer, choose **Send progress instead** locally. Manual sends need no extra confirmation. `/peer read` is a UI-only preview.
+- **`peer` tool:** Start with `name`, continue with `thread` for `ask` / `tell`, and use the specific message `id` for `reply`. Publishing aliases, reading other bodies and sending outside the current request require confirmation. If a model mistakes progress for a final answer, choose **Send progress instead** locally. Manual sends need no extra confirmation. `/peer read` is a UI-only preview.
 - **`/peer permit <name>` (UI only):** Opens a brief editor, then a confirmation screen showing the sender, selected model, brief, quota, and duration. Fails closed if the preview overflows the terminal; resizing cancels it.
   - One revocable grant at a time, scoped to a single sender, for **new** questions only (up to 3 questions for 30 minutes).
   - Stops on model change, reload, exit, replacement, or `/peer revoke`.

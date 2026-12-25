@@ -1,5 +1,5 @@
 export const toolDescription =
-  "Local Pi: for clarification use op=ask with thread, NOT reply. ask/tell take name or thread plus text. Final answer: reply with id and text only. Delegation uses receipts.";
+  "Local Pi sessions. To reply to the last peer (回复刚才的会话), call reply with text only first, no list; id if ambiguous. Ask with name for an automatic final answer; tell for progress. Clarify via ask + thread, NOT reply. Delegation uses receipts.";
 
 export const previewError =
   "Cannot fit consent preview and choices; shorten the text or enlarge the terminal.";

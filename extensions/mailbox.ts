@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 export const unnamed = "(unnamed)";
 export type Contact = { owner: string; name: string; revision: string };
 export type Thread = { owner: string; name: string; thread: string };
-export type ChatEvent = { id: string; event: "message" | "answered" | "declined" | "interrupted" };
+export type ChatEvent = { id: string; event: "message" | "answered" | "declined" | "interrupted" | "final" };
 export type Mail = {
   thread: string | null;
   id: string; sender: string; recipient: string; fromName: string; toName: string;
@@ -133,6 +133,7 @@ export class Mailbox {
         );
         CREATE TABLE IF NOT EXISTS transient(owner TEXT PRIMARY KEY, file TEXT, reserved INTEGER DEFAULT 0);
         CREATE TEMP TABLE handled(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS final_answers(id TEXT PRIMARY KEY, text TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS mail(
           seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
           sender TEXT NOT NULL, recipient TEXT NOT NULL, fromName TEXT NOT NULL, toName TEXT NOT NULL,
@@ -149,7 +150,8 @@ export class Mailbox {
         if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='provisional'").get()) {
           this.db.exec("INSERT OR IGNORE INTO transient(owner,file) SELECT owner,file FROM provisional; DROP TABLE provisional");
         }
-        if (sessionFile && !existsSync(sessionFile)) {
+        const recovering = this.db.prepare("SELECT 1 FROM transient WHERE owner=?").get(owner);
+        if (sessionFile && (!existsSync(sessionFile) || (recovering && !savedSession(sessionFile, owner)))) {
           this.db.prepare("INSERT OR REPLACE INTO transient(owner,file) VALUES(?,?)").run(owner, sessionFile);
           this.sessionFile = sessionFile;
         } else if (sessionFile) this.saved();
@@ -185,8 +187,20 @@ export class Mailbox {
     });
   }
 
+  // Only the asking session renders its synthesis. The Pi transcript stores
+  // an opaque reference, not the incoming answer or a return capability.
+  final(id: string, text?: string) {
+    const item = this.get(id);
+    if (item.sender !== this.owner || item.state !== "answered") throw Error("Not an answered request.");
+    if (text !== undefined) this.write(() => {
+      this.db.prepare("INSERT INTO final_answers VALUES(?,?)").run(id, text);
+      this.db.prepare("INSERT INTO chat_events(owner,id,event) VALUES(?,?,'final')").run(this.owner, id);
+    });
+    return this.db.prepare("SELECT text FROM final_answers WHERE id=?").get(id)?.text as string | undefined;
+  }
+
   pending() {
-    return this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq LIMIT 20")
+    return this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq")
       .all(this.owner) as (ChatEvent & { seq: number })[];
   }
 
@@ -359,8 +373,33 @@ export class Mailbox {
     if (abandoned(this.db, owner)) throw Error("Original session unavailable. Nothing sent.");
   }
 
-  respond(id: string, answer?: string) {
+  // Pi may consume queued input before the next UI flush. An unseen
+  // question must never become the target of an earlier reply.
+  unseenIncoming() {
+    return !!this.db.prepare(`SELECT 1 FROM chat_events e JOIN mail m ON m.id=e.id
+      WHERE e.owner=? AND ((e.event='message' AND m.recipient=e.owner)
+        OR (e.event IN ('answered','declined','interrupted') AND m.sender=e.owner)) LIMIT 1`).get(this.owner);
+  }
+
+  // A name can resolve one open question per actual sender. Never use a
+  // historical alias alone or the first page of a multi-page inbox.
+  replyRoutes() {
+    const open = this.db.prepare(`SELECT m.id,m.sender,c.name,count(*) AS n FROM mail m
+      LEFT JOIN contacts c ON c.owner=m.sender AND c.name=m.fromName
+      WHERE m.recipient=? AND m.kind='ask' AND m.state IN ('delivered','interrupted')
+      GROUP BY m.sender`).all(this.owner) as { id: string; sender: string; name: string | null; n: number }[];
+    const unique = open.length === 1 && open[0].n === 1 ? open[0] : undefined;
+    const routes = new Map<string, string>();
+    if (!this.unseenIncoming()) {
+      for (const row of open) if (row.n === 1 && row.name) routes.set(row.name, row.id);
+      if (unique && this.list("inbox", 1)[0]?.sender === unique.sender) routes.set("", unique.id);
+    }
+    return { unique, routes };
+  }
+
+  respond(id: string, answer?: string, route?: string) {
     this.write(() => {
+      if (route !== undefined && this.replyRoutes().routes.get(route) !== id) throw Error("Reply destination changed.");
       const row = this.db.prepare(`UPDATE mail SET state=?,answer=?,model=NULL,updated=1,opened=1
         WHERE recipient=? AND id=? AND state IN ('delivered','interrupted') AND (kind='ask' OR ? IS NOT NULL)
         RETURNING sender`)
