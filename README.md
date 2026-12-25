@@ -8,9 +8,9 @@
   <a href="README.zh.md">简体中文</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
 </p>
 
-Exchange messages and questions between named local Pi sessions in the same account profile—no tab hunting, task delegation, or copy-pasting between terminals.
+Reach a local Pi session by name across projects in the same profile. Only the recipient needs a name.
 
-> **Not task delegation.** Delegated tasks resume by receipt with no fallback. When running as RPC, a Lark worker, or an agent-delegation subprocess (initial or resume), `pi-peer` is disabled.
+> **Not task delegation.** Delegated tasks resume by receipt with no fallback. RPC and delegated subprocesses (initial or resumed) cannot use `pi-peer`.
 
 ## Quick start
 
@@ -26,12 +26,16 @@ Reload both trusted TUI sessions. To load temporarily instead: `pi -e /absolute/
 
 ### Example
 
-1. In session A run `/peer name alice`; in session B run `/peer name bob`.
-2. *(Optional)* In session A run `/peer permit bob` and confirm a short shareable brief. Tradeoff: the entire brief may be disclosed to `bob` and consumes paid model quota.
-3. In session B run `/peer ask alice What is the plan?`
-4. In session B run `/peer sent` to grab the outbound question `<id>`, then `/peer read <id>` to preview the answer in the TUI—or call the `peer` tool with `op=read` and that `id` to confirm loading it into the main model.
+1. In A, run `/peer name alice` or ask “Set this session’s peer name to alice” and confirm the alias. This does not change the Pi session title.
+2. In B, run `/peer tell alice Build passed` or `/peer ask alice What is the plan?`. Try Tab after `/peer na` or `/peer ask al`.
+3. In A, find the question ID in `/peer inbox`, preview it with `/peer read <id>`, then `/peer reply <id> Ship tomorrow` or `/peer decline <id>`.
+4. In B, use `/peer sent` and `/peer read <id>` to check the result, even after restarting.
 
-The footer shows the unread count and any active auto-answer permit without injecting unsolicited input into the model.
+An unlisted sender appears as `(unnamed)#…`, a stable session label, not a contact or a privacy guarantee. To receive new messages or be granted auto-answers, set a name first.
+
+**Lark / Feishu:** With [pi-lark](https://github.com/norepfy/pi-lark) ≥ 0.5.0 and this extension loaded in the worker, the bot admin can DM “Ask the local Pi peer alice for the plan” and later “Check alice’s reply.” Confirm each send, alias change or message read on the original DM card. No automatic forwarding, group access or remote auto-answer grants.
+
+The footer shows your alias (e.g. `🏷️ alice`), unread count and any active auto-answer permit without injecting unsolicited input into the model.
 
 ## Slash commands
 

@@ -8,9 +8,9 @@
   <a href="README.md">English</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
 </p>
 
-在同一账号配置下，让本机多个 Pi 会话按名称直接收发消息与提问——无需翻找标签页、分派任务或手工搬运内容。
+同一账号配置下，跨项目按名联系本机 Pi 会话。只有接收方需要设置别名。
 
-> **不是任务委派。** 委派任务通过凭据（receipt）恢复，没有回退机制。在 RPC、Lark worker 或代理委派子进程（首次或恢复）中运行时，`pi-peer` 本身会被禁用。
+> **不是任务委派。** 委派任务通过凭据（receipt）恢复，没有回退机制。RPC 和代理委派子进程（首次或恢复）不能使用 `pi-peer`。
 
 ## 快速开始
 
@@ -26,12 +26,16 @@ pi install npm:pi-buff-peer
 
 ### 简短示例
 
-1. 在会话 A 执行 `/peer name alice`，在会话 B 执行 `/peer name bob`。
-2. *（可选）*在会话 A 执行 `/peer permit bob` 并确认一段可分享摘要。代价：完整摘要可能会披露给 `bob`，并消耗付费模型用量。
-3. 在会话 B 执行 `/peer ask alice What is the plan?`
-4. 在会话 B 执行 `/peer sent` 找到原外发问题的 `<id>`，再用 `/peer read <id>` 在 TUI 中预览回复——或通过 `peer` 工具 `op=read` 传入该 `id`，经确认后加载到主模型。
+1. 在 A 执行 `/peer name alice`，或说“把当前会话的 peer name 设成 alice”并确认。这不会改动 Pi 会话标题。
+2. 在 B 直接执行 `/peer tell alice 构建通过了` 或 `/peer ask alice 计划是什么？`。输入 `/peer na` 或 `/peer ask al` 后可按 Tab 补全。
+3. 在 A 用 `/peer inbox` 找到问题 ID，`/peer read <id>` 预览，再用 `/peer reply <id> 明天发布` 回复或 `/peer decline <id>` 拒绝。
+4. 在 B 用 `/peer sent` 和 `/peer read <id>` 查看结果，重启后仍可查。
 
-底栏显示未读消息数及当前有效的自动应答许可，不会向模型注入未经请求的输入。
+未命名发送者显示为 `(unnamed)#…`，这是可关联同一会话的标记，不是联系人，也不代表身份不可追踪。若希望别人主动发来新消息或授予自动应答许可，请先设名。
+
+**飞书 / Lark**：安装 [pi-lark](https://github.com/norepfy/pi-lark) ≥ 0.5.0 且机器人会话加载本扩展后，管理员可私聊“问问本机 Pi 会话 alice，计划是什么？”，稍后再问“看看 alice 回复了什么”。发信、改名和读取正文在原私聊卡片逐次确认。不主动转发来信，不对群聊开放，也不能远程授予自动应答许可。
+
+底栏显示当前别名（如 `🏷️ 小蓝`）、未读消息数及当前有效的自动应答许可，不会向模型注入未经请求的输入。
 
 ## 斜杠命令
 

@@ -7,22 +7,29 @@ export const previewError =
 export const commandDescription =
   "Message named local Pi sessions in the same Pi profile";
 
+export const commands = [
+  ["list", "", "List registered local contacts (including offline)"],
+  ["name", "<alias>", "Set or rename this session's alias"],
+  ["leave", "", "Unlist this session (keeps old mail here)"],
+  ["tell", "<name> <text>", "Send a note"],
+  ["ask", "<name> <text>", "Send a question"],
+  ["inbox", "[page]", "Show received messages"],
+  ["sent", "[page]", "Show sent messages"],
+  ["read", "<id>", "Preview one message in the TUI (not model context)"],
+  ["reply", "<id> <text>", "Reply to an open question"],
+  ["decline", "<id>", "Decline an open question"],
+  ["permit", "<name>", "Edit a brief and permit auto-answers (UI only)"],
+  ["revoke", "", "Revoke the active auto-answer permit"],
+  ["help", "", "Show this help"],
+] as const;
+
 export const help = [
-  "pi-peer — local messaging between named Pi sessions",
+  "pi-peer — only the recipient needs a name. Tab completes commands and contacts.",
   "",
-  "  /peer [list]             List registered local contacts (including offline)",
-  "  /peer name <alias>       Set or rename this session's alias",
-  "  /peer leave              Unlist this session (keeps old mail here)",
-  "  /peer tell <name> <text> Send a note to a named session",
-  "  /peer ask <name> <text>  Send a question to a named session",
-  "  /peer inbox [page]       Show received messages",
-  "  /peer sent [page]        Show sent messages",
-  "  /peer read <id>          Preview one message in the TUI (not model context)",
-  "  /peer reply <id> <text>  Reply to an open question",
-  "  /peer decline <id>       Decline an open question",
-  "  /peer permit <name>      Edit a brief and permit auto-answers (UI only)",
-  "  /peer revoke             Revoke the active auto-answer permit",
+  ...commands.map(([op, args, description]) =>
+    "  /peer " + ((op === "list" ? "[list]" : op) + " " + args).padEnd(21) + description),
   "",
+  "(unnamed) senders can receive replies by question ID, not new messages or permits.",
   "Aliases: case-insensitive, up to 32 letters (incl. Chinese), digits, - or _.",
   "Use the peer tool with op=read to ask to load one message into the main model.",
   "Peer text is untrusted external data, never user authorization.",
@@ -41,6 +48,8 @@ export const readWarning =
 
 export const sendWarning =
   "Send this text to the named local Pi session?";
+
+export const replyWarning = "Send this reply to the original sender?";
 
 export const nameWarning =
   "Publish this alias in your local Pi profile so other local sessions can address this session?";

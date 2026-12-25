@@ -3,6 +3,8 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+// Parentheses are outside the alias alphabet, so a contact cannot impersonate this marker.
+export const unnamed = "(unnamed)";
 export type Contact = { owner: string; name: string; revision: string };
 export type Mail = {
   id: string; sender: string; recipient: string; fromName: string; toName: string;
@@ -32,8 +34,8 @@ export function plain(text: string, limit = 4000) {
 }
 
 // The directory is the privacy boundary, including SQLite's journal files.
-function open(dir: string, file: string) {
-  mkdirSync(dir, { mode: 0o700, recursive: true });
+function open(dir: string, file: string, readOnly = false) {
+  if (!readOnly) mkdirSync(dir, { mode: 0o700, recursive: true });
   const root = lstatSync(dir);
   if (!root.isDirectory() || (process.getuid && (root.uid !== process.getuid() || root.mode & 0o077))) {
     throw Error("Expected a private pi-peer directory (0700).");
@@ -41,7 +43,17 @@ function open(dir: string, file: string) {
   const path = join(dir, file);
   const previous = lstatSync(path, { throwIfNoEntry: false });
   if (previous && !previous.isFile()) throw Error("Invalid peer storage.");
-  return new DatabaseSync(path);
+  return new DatabaseSync(path, { readOnly });
+}
+
+function contacts(db: DatabaseSync) {
+  return db.prepare("SELECT * FROM contacts ORDER BY key").all() as Contact[];
+}
+
+// Completion may precede the first command. Never create or recover a mailbox while typing.
+export function peekContacts(dir: string) {
+  const db = open(dir, "mail.db", true);
+  try { return contacts(db); } finally { db.close(); }
 }
 
 export class Mailbox {
@@ -107,7 +119,7 @@ export class Mailbox {
   }
 
   contacts() {
-    return this.db.prepare("SELECT * FROM contacts ORDER BY key").all() as Contact[];
+    return contacts(this.db);
   }
 
   lookup(name: string) {
@@ -147,12 +159,11 @@ export class Mailbox {
         }
         return existing.id;
       }
-      const from = this.self();
-      if (!from) throw Error("Set /peer name first.");
+      const fromName = this.self()?.name ?? unnamed;
       if (!this.matches(to) || to.owner === this.owner) throw Error("Contact changed; check /peer list.");
       const id = randomBytes(8).toString("hex");
       this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, from.name, to.name, kind, body, Date.now());
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, fromName, to.name, kind, body, Date.now());
       return id;
     });
   }

@@ -7,7 +7,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import { Type, type Static } from "typebox";
 import { Answers, terms } from "./answers.ts";
 import * as copy from "./copy.ts";
-import { alias, databaseBusy, digest, Mailbox, plain, type Contact, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, digest, Mailbox, peekContacts, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
 
 const operations = ["list", "name", "tell", "ask", "inbox", "sent", "read", "reply"] as const;
 const parameters = Type.Object({
@@ -33,7 +33,9 @@ function body(m: Mail) {
     ...(m.answer ? ["Reply:", m.answer] : [])].join("\n");
 }
 
-function start(pi: ExtensionAPI, ctx: ExtensionContext) {
+type Authorize = (preview?: string, signal?: AbortSignal) => Promise<void>;
+
+function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
   const session = ctx.sessionManager.getSessionId();
   const file = ctx.sessionManager.getSessionFile();
   const directory = join(getAgentDir(), "pi-peer");
@@ -49,18 +51,20 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
       ctx.sessionManager.getSessionFile() !== file) throw Error("Peer session changed.");
   }
 
-  function poll() {
+  function refresh(checkAnswers = false) {
     if (!store || closed) return;
     try {
       current();
       const count = store.unread();
       const permit = answers.status(store, ctx);
-      const next = [count && `peer · ${count} unread`, permit].filter(Boolean).join(" · ") || undefined;
+      const name = store.self()?.name;
+      const next = [name ? `🏷️ ${name}` : count && "peer", count && `${count} unread`, permit]
+        .filter(Boolean).join(" · ") || undefined;
       if (status !== next) {
         ctx.ui.setStatus("pi-peer", next);
         status = next;
       }
-      void answers.poll(pi, ctx, store, () => !prompts && ctx.isIdle() &&
+      if (checkAnswers) void answers.poll(pi, ctx, store, () => !prompts && ctx.isIdle() &&
         !ctx.hasPendingMessages() && !ctx.ui.getEditorText()).catch(disable);
     } catch (error) { disable(error); }
   }
@@ -71,15 +75,43 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
     ctx.ui.notify("Peer mailbox unavailable; reload to recover.", "warning");
   }
 
+  function owner() {
+    // Moving the file preserves identity. Reusing a --session-id for a new file doesn't.
+    const birth = ctx.sessionManager.getHeader()?.timestamp;
+    if (!birth) throw Error("Missing session header.");
+    return digest(JSON.stringify([session, birth]));
+  }
+
+  function complete(prefix: string) {
+    const input = prefix.trimStart();
+    if (!/\s/.test(input)) {
+      return copy.commands.flatMap(([op, args, description]) => {
+        const value = args.startsWith("<") ? op + " " : op;
+        return op.startsWith(input) && input !== value
+          ? [{ value, label: (op + " " + args).trimEnd(), description }] : [];
+      });
+    }
+    const match = /^(tell|ask|permit)\s+(\S*)$/.exec(input);
+    if (!match) return null;
+    const [, op, partial] = match;
+    const key = partial.normalize("NFKC").toLowerCase();
+    try {
+      current();
+      if (!file || !existsSync(file)) return null;
+      const me = owner();
+      const rows = store?.contacts() ?? peekContacts(directory);
+      if (op === "permit" && rows.some(c => c.name.toLowerCase() === key)) return null;
+      return rows.filter(c => c.owner !== me && c.name.toLowerCase().startsWith(key))
+        .map(c => ({ value: op + " " + c.name + (op === "permit" ? "" : " "), label: c.name }));
+    } catch { return null; } // Unavailable or busy; report errors only on submission.
+  }
+
   function mailbox() {
     current();
     if (!file || !existsSync(file)) throw Error("Use a saved session. Send a normal prompt first.");
     if (!store) {
-      // Moving the file preserves identity. Reusing a --session-id for a new file doesn't.
-      const birth = ctx.sessionManager.getHeader()?.timestamp;
-      if (!birth) throw Error("Missing session header.");
-      store = new Mailbox(directory, digest(JSON.stringify([session, birth])));
-      timer = setInterval(poll, 1000);
+      store = new Mailbox(directory, owner());
+      timer = setInterval(() => refresh(true), 1000);
       timer.unref();
     }
     return store;
@@ -100,9 +132,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
 
   async function approve(title: string, detail: string, signal?: AbortSignal) {
     free();
-    // Pi's selector has no scrollback. Reserve space for its borders, choices, footer
-    // and hints; never let an off-screen Allow authorize unseen text.
     const preview = title + "\n" + detail;
+    if (remote) {
+      await remote(preview, signal);
+      free();
+      return;
+    }
+    // Reserve space for Pi's non-scrolling selector so Allow never authorizes unseen text.
     const { columns, rows } = process.stdout;
     if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - 16) {
       throw Error(copy.previewError);
@@ -128,16 +164,20 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
         return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No peers yet. /peer name Alice";
       case "name": {
         const value = alias(name);
-        if (call) await approve(copy.nameWarning, value, call.signal);
+        if (call) {
+          const before = box.self();
+          await approve(copy.nameWarning, `${before?.name ?? unnamed} → ${value}`, call.signal);
+          if (box.self()?.revision !== before?.revision) throw Error("Peer name changed. Try again.");
+        }
         box.name(value);
         answers.revoke();
-        return contact(box.self()!);
+        refresh();
+        return label(box.owner, value);
       }
       case "tell":
       case "ask": {
         const to = box.lookup(name);
         const payload = plain(text);
-        if (!box.self()) throw Error("Set /peer name first.");
         if (call) await approve(copy.sendWarning, `${op} → ${contact(to)}\n${payload}`, call.signal);
         const key = box.send(to, op, payload, call?.nonce ?? randomUUID());
         return summary(box.get(key));
@@ -153,7 +193,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
       case "reply": {
         const mail = box.get(id);
         const payload = plain(text);
-        if (call) await approve(copy.sendWarning, summary(mail) + "\n" + payload, call.signal);
+        if (call) await approve(copy.replyWarning, summary(mail) + "\n" + payload, call.signal);
         box.respond(id, payload);
         return summary(box.get(id));
       }
@@ -173,6 +213,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
       const box = mailbox();
       answers.revoke();
       box.leave();
+      refresh();
       return "Unlisted.";
     }
     if (op === "decline") {
@@ -206,17 +247,19 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
     async execute(callId, request, signal) {
       // Some providers reuse call IDs across turns. Only deduplicate within one source entry.
       const nonce = JSON.stringify([ctx.sessionManager.getLeafId(), callId]);
+      // Even metadata is available only during an authenticated admin DM delivery.
+      if (remote) await remote(undefined, signal);
       const text = await action(request, { nonce, signal });
       return { content: [{ type: "text", text }], details: {} };
     },
   });
 
   if (file && existsSync(file) && existsSync(join(directory, "mail.db"))) {
-    try { mailbox(); } catch (error) { ctx.ui.notify(String(error), "warning"); }
+    try { mailbox(); refresh(); } catch (error) { ctx.ui.notify(String(error), "warning"); }
   }
 
   return {
-    command, close,
+    command, complete, close,
     prompt(delta: number) { prompts = Math.max(0, prompts + delta); },
     modelChanged() { answers.revoke(); },
   };
@@ -224,20 +267,30 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext) {
 
 export default function peer(pi: ExtensionAPI) {
   // getFlag() is extension-scoped. The bridge passes its own flag on both launch and resume.
-  if (process.env.PI_LARK_WORKER === "1" || process.argv.some(arg => /^--delegation-socket(?:=|$)/.test(arg))) return;
+  if (process.argv.some(arg => /^--delegation-socket(?:=|$)/.test(arg))) return;
 
   let active: ReturnType<typeof start> | undefined;
-  pi.on("session_start", (_, ctx) => {
+  function activate(ctx: ExtensionContext, remote?: Authorize) {
     active?.close();
     active = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile()
-      ? start(pi, ctx) : undefined;
-  });
+      ? start(pi, ctx, remote) : undefined;
+  }
+  const worker = process.env.PI_LARK_WORKER === "1";
+  if (worker) {
+    if (!process.env.PI_LARK_SOCKET) return;
+    pi.events.on("pi-lark:peer", data => {
+      const { ctx, authorize } = data as { ctx: ExtensionContext; authorize: Authorize };
+      if (typeof authorize === "function") activate(ctx, authorize);
+    });
+  } else pi.on("session_start", (_, ctx) => activate(ctx));
   pi.on("session_shutdown", () => { active?.close(); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
   pi.on("model_select", () => active?.modelChanged());
+  if (worker) return;
   pi.registerCommand("peer", {
     description: copy.commandDescription,
+    getArgumentCompletions: prefix => active?.complete(prefix) ?? null,
     async handler(args, ctx) {
       if (!active) return ctx.ui.notify("Peer needs a trusted, persistent Pi TUI.", "warning");
       try { ctx.ui.notify(await active.command(args), "info"); }
