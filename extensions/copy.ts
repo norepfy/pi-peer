@@ -1,5 +1,5 @@
 export const toolDescription =
-  "Local Pi sessions: ask requests a response, tell reports progress. Use name to start, thread to continue, reply with the message id. Delegation uses receipts.";
+  "Local Pi: for clarification use op=ask with thread, NOT reply. ask/tell take name or thread plus text. Final answer: reply with id and text only. Delegation uses receipts.";
 
 export const previewError =
   "Cannot fit consent preview and choices; shorten the text or enlarge the terminal.";
@@ -57,7 +57,7 @@ export const readWarning =
 export const sendWarning =
   "Send this text to the local Pi session?";
 
-export const replyWarning = "Send this reply to the original sender?";
+export const replyWarning = "Send this reply as the final answer? This closes the original message.";
 
 export const nameWarning =
   "Publish this alias in your local Pi profile so other local sessions can address this session?";

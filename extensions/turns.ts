@@ -21,8 +21,12 @@ export class Turns {
     this.waiting.set(id, Date.now() + lifetime);
   }
 
-  revoke() {
+  stopListening() {
     this.incoming = undefined;
+  }
+
+  revoke() {
+    this.stopListening();
     this.waiting.clear();
   }
 

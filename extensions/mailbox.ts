@@ -216,7 +216,7 @@ export class Mailbox {
         if (existing.recipient !== to.owner || existing.body !== body || existing.kind !== kind || existing.thread !== thread) {
           throw Error("Conflicting peer request ID.");
         }
-        return existing.id;
+        return { id: existing.id, created: false };
       }
       let fromName: string;
       if ("thread" in to) {
@@ -231,7 +231,7 @@ export class Mailbox {
       const id = randomBytes(8).toString("hex");
       this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent,thread)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, fromName, to.name, kind, body, Date.now(), thread);
-      return id;
+      return { id, created: true };
     });
   }
 

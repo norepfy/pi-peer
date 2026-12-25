@@ -1,6 +1,6 @@
 {
   "name": "pi-buff-peer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/norepfy/pi-peer.git"
@@ -9,7 +9,7 @@
   "description": "Exchange messages by name between local Pi sessions.",
   "license": "SEE LICENSE IN LICENSE",
   "keywords": ["pi-package"],
-  "files": ["extensions", "assets", "README.zh.md"],
+  "files": ["extensions", "assets", "README.zh.md", "CHANGELOG.md"],
   "pi": {
     "image": "https://raw.githubusercontent.com/norepfy/pi-buff/cf74a90a539a19be178462eb4ffbb2b61cd3116f/assets/pi-peer.png",
     "extensions": ["./extensions/index.ts"]

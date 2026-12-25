@@ -67,7 +67,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
       current();
       const permit = answers.status(store, ctx);
       const name = store.self()?.name;
-      const next = [name && `🪪 ${name}`, permit, turns.status(store)]
+      const next = [name && `😎 ${name}`, permit, turns.status(store)]
         .filter(Boolean).join(" · ") || undefined;
       if (status !== next) {
         ctx.ui.setStatus("pi-peer", next);
@@ -146,10 +146,10 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
   }
 
-  async function approve(title: string, detail: string, signal?: AbortSignal, offerResume = false) {
+  async function approve(title: string, detail: string, signal?: AbortSignal, alternative?: "resume" | "progress") {
     free();
     const revision = policyRevision;
-    const preview = title + "\n" + detail + (offerResume && !remote
+    const preview = title + "\n" + detail + (alternative === "resume" && !remote
       ? "\nOptional: resume once on reply (main model, tools, paid tokens; 30 min)." : "");
     if (remote) {
       await remote(preview, signal);
@@ -159,7 +159,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     }
     // Reserve space for Pi's non-scrolling selector so Allow never authorizes unseen text.
     const { columns, rows } = process.stdout;
-    if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - (offerResume ? 17 : 16)) {
+    if (!columns || columns < 48 || !rows || wrapTextWithAnsi(preview, columns - 6).length > rows - (alternative ? 17 : 16)) {
       throw Error(copy.previewError);
     }
     const resized = new AbortController();
@@ -167,12 +167,14 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
     const guard = signal ? AbortSignal.any([signal, resized.signal]) : resized.signal;
     process.stdout.once("resize", cancel);
     try {
-      const resume = "Allow + resume once";
-      const choices = offerResume ? ["Cancel", "Allow", resume] : ["Cancel", "Allow"];
+      const choices = alternative === "progress"
+        ? ["Cancel", "Send final answer (close request)", "Send progress instead (keep open)"]
+        : ["Cancel", "Allow"];
+      if (alternative === "resume") choices.push("Allow + resume once");
       const result = await ctx.ui.select(preview, choices, { signal: guard, blockedKind: "permission" });
       current();
       if (!result || result === "Cancel" || !choices.includes(result) || guard.aborted || revision !== policyRevision) throw Error("Cancelled.");
-      return result === resume;
+      return result === choices[2] ? alternative : undefined;
     } finally {
       process.stdout.off("resize", cancel);
     }
@@ -219,11 +221,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
         const to = request.thread !== undefined ? box.thread(request.thread) : box.lookup(name);
         const payload = plain(text);
         const preview = `${op} → ${contact(to)}${request.thread ? " · thread " + request.thread : ""}\n${payload}`;
-        const resume = call && await approve(copy.sendWarning, preview, call.signal, op === "ask");
-        const key = box.send(to, op, payload, call?.nonce ?? randomUUID());
-        if (resume && box.get(key).state === "delivered") turns.wait(key);
+        const resume = call && await approve(copy.sendWarning, preview, call.signal, op === "ask" ? "resume" : undefined);
+        const { id: key, created } = box.send(to, op, payload, call?.nonce ?? randomUUID());
         if (!call) return op === "ask" ? "Question delivered · /peer wait to resume on reply" : "Message delivered.";
         const sent = box.get(key);
+        // A fast reply can commit between send() and get(). Only a replay of the
+        // original tool call must not arm another continuation.
+        if (resume === "resume" && created) turns.wait(key);
         return summary(sent) + (sent.state === "delivered" && op === "ask" ? " · not yet answered" : "");
       }
       case "inbox":
@@ -235,11 +239,21 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
         return body(box.read(id));
       }
       case "reply": {
-        if (call && !id) throw Error("Reply with the specific message id.");
+        if (call && (!id || name)) throw Error("Reply with the specific message id, not a name.");
         const mail = id ? box.get(id) : await choose(box, box.openMessages(), "Reply to which message?");
         if (request.thread !== undefined && request.thread !== topic(mail)) throw Error("Wrong thread for this reply.");
         const payload = plain(text);
-        if (call) await approve(copy.replyWarning, summary(mail) + "\n" + payload, call.signal);
+        if (mail.recipient !== box.owner || !["delivered", "interrupted"].includes(mail.state)) {
+          throw Error("Not an open message in your inbox.");
+        }
+        if (call) {
+          const choice = await approve(copy.replyWarning, summary(mail) + "\n" + payload, call.signal,
+            mail.kind === "ask" ? "progress" : undefined);
+          if (choice === "progress") {
+            const { id: key } = box.send(box.thread(topic(mail)), "tell", payload, call.nonce);
+            return summary(box.get(key)) + " · progress only, not a final answer";
+          }
+        }
         box.respond(mail.id, payload);
         return call ? summary(box.get(mail.id)) : "Message answered.";
       }
@@ -316,7 +330,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, remote?: Authorize) {
       await approve(copy.grantWarning, scope + "\n" + brief);
       if (model !== ctx.model) throw Error("Model changed.");
       answers.grant(box, sender, brief, model);
-      turns.revoke();
+      turns.stopListening();
       refresh();
       return "Auto-answers → " + scope;
     }

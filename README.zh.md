@@ -28,14 +28,20 @@ pi install npm:pi-buff-peer
 
 1. 在 A 执行 `/peer name alice`，或说“把当前会话的 peer name 设成 alice”并确认。这不会改动 Pi 会话标题。
 2. 在 B 直接执行 `/peer tell alice 构建通过了` 或 `/peer ask alice 计划是什么？`。输入 `/peer na` 或 `/peer ask al` 后可按 Tab 补全。
-3. 在 A 用 `/peer inbox` 找到问题 ID，`/peer read <id>` 预览，再用 `/peer reply <id> 明天发布` 回复或 `/peer decline <id>` 拒绝。
-4. 在 B 用 `/peer sent` 和 `/peer read <id>` 查看结果，重启后仍可查。
+3. 问题直接出现在 A 的对话里。用 `/peer tell . 正在查` 报进度、`/peer ask . 哪个版本？` 追问。这里的 `.` 表示沿已有话题交流，即使 B 未命名也可送达。
+4. B 用 `/peer reply v2` 答复追问。A 再用 `/peer reply 明天发版` 答复原问题。多条消息待答时选择对应的那条即可；进度和追问不会结束原问题的等待。
 
 未命名发送者显示为 `(unnamed)#…`，这是可关联同一会话的标记，不是联系人，也不代表身份不可追踪。若希望别人主动发来新消息或授予自动应答许可，请先设名。
 
 **飞书 / Lark**：安装 [pi-lark](https://github.com/norepfy/pi-lark) ≥ 0.5.0 且机器人会话加载本扩展后，管理员可私聊“问问本机 Pi 会话 alice，计划是什么？”，稍后再问“看看 alice 回复了什么”。发信、改名和读取正文在原私聊卡片逐次确认。不主动转发来信，不对群聊开放，也不能远程授予自动应答许可。
 
-底栏显示当前别名（如 `🏷️ 小蓝`）、未读消息数及当前有效的自动应答许可，不会向模型注入未经请求的输入。
+底栏显示当前别名（如 `😎 小蓝`）和有效许可。普通消息直接展示在本地会话，不会触发模型或混入提示词；离线消息在恢复原会话后显示。展开消息可看 ID，历史查询仍可用。
+
+### 让 AI 参与
+
+- **处理提问**：接收方执行 `/peer handle` 并确认本次问题。也可在双方都有名字时，提前用 `/peer allow alice` 允许 alice 的下一个新提问唤起当前会话一次。
+- **收到答复后继续**：提问方发出问题后用 `/peer wait` 确认；模型发问时也可直接选 **Allow + resume once**。只有该问题的最终答复会继续一次。反向提问需另外许可。
+- 唤起使用主模型、当前上下文及会话可用工具，可能产生费用。只在空闲、无草稿和提示框时启动。许可最多保留 30 分钟，`/peer revoke` 取消待唤起和待续接许可；改名、离开、切换模型或分支、重载、退出也会撤销。超时不代表执行失败，不自动重试。离线不会自动拉起进程。
 
 ## 斜杠命令
 
@@ -51,10 +57,13 @@ pi install npm:pi-buff-peer
 /peer inbox [page]       查看收件箱
 /peer sent [page]        查看已发送
 /peer read <id>          在 TUI 中预览单条消息（不加载到模型）
-/peer reply <id> <text>  回复未结提问
-/peer decline <id>       拒绝未结提问
+/peer reply [id] <text>  答复一条消息，多条时选择
+/peer decline [id]       拒绝提问
+/peer handle [id]        请主模型处理本次提问
+/peer wait [id]          收到这条问题的答复后继续一次
+/peer allow <name>       允许对方的下一个新提问唤起一次
 /peer permit <name>      编辑可分享摘要并确认自动应答（仅 UI）
-/peer revoke             撤销当前的自动应答许可
+/peer revoke             撤销自动应答及待唤起、待续接许可
 ```
 
 别名不区分大小写，最多 32 个字符（支持中文、字母、数字、`-` 和 `_`）。`/peer name Alice` 直接重命名当前会话，原有消息仍留在本会话。`/peer leave` 移除目录中的别名，但保留历史消息。由于别名在会话退出后仍保持登记（列表不检测在线状态），删除会话前请先执行 `/peer leave`。
@@ -63,7 +72,7 @@ pi install npm:pi-buff-peer
 
 ## 代理工具与受控自动应答
 
-- **`peer` 工具：**支持 `op`：`list`、`name`、`tell`、`ask`、`inbox`、`sent`、`read`、`reply`；参数为 `name`（用于 `name`、`tell`、`ask`）、`text`（用于 `tell`、`ask`、`reply`）和 `id`（用于 `read`、`reply`）。仅模型工具执行修改别名、发送消息及将消息读入主模型上下文时需手动确认；直接输入斜杠命令无需额外确认（`/peer permit` 的确认界面除外）。`/peer read <id>` 仅在 TUI 中预览；`op=read` 才会请求将正文加载到主模型。对方文本绝不会自动进入当前上下文，也不会自行触发命令或常规模型轮次。
+- **`peer` 工具**：`name` 指定新话题的目标，`thread` 用于沿原话题 `ask` / `tell`，`reply` 用具体消息的 `id`。发布别名、发送和读入正文需确认。若模型将进度误当最终答复，本地确认框可选 **Send progress instead**。直接手动发送无需额外确认。`/peer read` 仅在界面预览。
 - **`/peer permit <name>`（仅 UI）：**先打开可分享摘要编辑器，再进入确认界面展示发送方、选定模型、完整摘要、配额与有效期。预览超出终端显示范围时失败关闭；调整窗口大小会取消确认。
   - 同一时间仅保留一份针对单一发送方、可随时撤销的许可，仅应答生效后的**新**问题（最多 3 次，有效期 30 分钟）。
   - 切换模型、重载、退出、替换许可或执行 `/peer revoke` 后立即失效。

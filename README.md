@@ -28,14 +28,20 @@ Reload both trusted TUI sessions. To load temporarily instead: `pi -e /absolute/
 
 1. In A, run `/peer name alice` or ask “Set this session’s peer name to alice” and confirm the alias. This does not change the Pi session title.
 2. In B, run `/peer tell alice Build passed` or `/peer ask alice What is the plan?`. Try Tab after `/peer na` or `/peer ask al`.
-3. In A, find the question ID in `/peer inbox`, preview it with `/peer read <id>`, then `/peer reply <id> Ship tomorrow` or `/peer decline <id>`.
-4. In B, use `/peer sent` and `/peer read <id>` to check the result, even after restarting.
+3. The question appears in A’s chat. Use `/peer tell . Checking` for progress or `/peer ask . Which version?` to clarify. The dot continues a conversation even with an unnamed sender.
+4. B uses `/peer reply v2` to answer the clarification. A then runs `/peer reply Tomorrow` to answer the original question. Choose the message if several are open. Progress and clarifications do not close the original question.
 
 An unlisted sender appears as `(unnamed)#…`, a stable session label, not a contact or a privacy guarantee. To receive new messages or be granted auto-answers, set a name first.
 
 **Lark / Feishu:** With [pi-lark](https://github.com/norepfy/pi-lark) ≥ 0.5.0 and this extension loaded in the worker, the bot admin can DM “Ask the local Pi peer alice for the plan” and later “Check alice’s reply.” Confirm each send, alias change or message read on the original DM card. No automatic forwarding, group access or remote auto-answer grants.
 
-The footer shows your alias (e.g. `🏷️ alice`), unread count and any active auto-answer permit without injecting unsolicited input into the model.
+The footer shows your alias (e.g. `😎 alice`) and active permissions. Ordinary messages appear in your local chat, not in the model prompt. Offline deliveries appear on resume. Expand messages for IDs; history commands still work.
+
+### Involve the AI
+
+- **Handle a question:** Use `/peer handle` and confirm a specific question. If both sessions have names, `/peer allow alice` can instead preapprove one new question from alice.
+- **Continue on answer:** In the asking session, confirm `/peer wait` after sending, or select **Allow + resume once** when the model asks. Only a final answer to that question resumes work, once. Reverse questions require separate permission.
+- A wake starts the main model with this session’s context and tools and may incur charges. It waits for idle with no draft or dialog. Permissions expire after 30 minutes. Cancel pending wakes and continuations with `/peer revoke`; renaming, leaving, switching model or branch, reloading or exiting also revokes them. No automatic retries on timeout or launching offline processes.
 
 ## Slash commands
 
@@ -51,10 +57,13 @@ The footer shows your alias (e.g. `🏷️ alice`), unread count and any active 
 /peer inbox [page]       Show received messages
 /peer sent [page]        Show sent messages
 /peer read <id>          Preview one message in the TUI (not model context)
-/peer reply <id> <text>  Reply to an open question
-/peer decline <id>       Decline an open question
+/peer reply [id] <text>  Answer one message; choose if ambiguous
+/peer decline [id]       Decline a question
+/peer handle [id]        Ask the main model to handle a question
+/peer wait [id]          Resume once on this answer
+/peer allow <name>       Allow the next question to wake this session once
 /peer permit <name>      Open brief editor, then confirm auto-answer (UI only)
-/peer revoke             Revoke the active auto-answer permit
+/peer revoke             Revoke auto-answers and pending wakes
 ```
 
 Aliases are case-insensitive and hold up to 32 characters (letters including Chinese, digits, `-`, and `_`). `/peer name Alice` renames the current session without moving mail. `/peer leave` unlists the alias while keeping existing mail here. Because aliases stay registered while offline (the list does not detect presence), run `/peer leave` before deleting a session.
@@ -63,7 +72,7 @@ Aliases are case-insensitive and hold up to 32 characters (letters including Chi
 
 ## Agent tool & controlled auto-answer
 
-- **`peer` tool:** Supports `op` values `list`, `name`, `tell`, `ask`, `inbox`, `sent`, `read`, and `reply` with `name` (for `name`, `tell`, `ask`), `text` (for `tell`, `ask`, `reply`), and `id` (for `read`, `reply`). Model tool actions for alias changes, outbound sends, and loading a message into main model context require confirmation; direct slash commands do not (except `/peer permit`). `/peer read <id>` is TUI-only; `op=read` is what asks to load text into the main model. Peer text never enters live context automatically and never triggers commands or regular model turns.
+- **`peer` tool:** Start with `name`, continue with `thread` for `ask` / `tell`, and use the specific message `id` for `reply`. Publishing aliases, sending and loading bodies require confirmation. If a model mistakes progress for a final answer, choose **Send progress instead** locally. Manual sends need no extra confirmation. `/peer read` is a UI-only preview.
 - **`/peer permit <name>` (UI only):** Opens a brief editor, then a confirmation screen showing the sender, selected model, brief, quota, and duration. Fails closed if the preview overflows the terminal; resizing cancels it.
   - One revocable grant at a time, scoped to a single sender, for **new** questions only (up to 3 questions for 30 minutes).
   - Stops on model change, reload, exit, replacement, or `/peer revoke`.

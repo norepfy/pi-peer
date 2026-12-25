@@ -38,9 +38,10 @@ export class Chat {
     const kind = original ? m.kind : ref.event === "answered" ? "reply" : ref.event;
     const header = theme.fg("accent", (incoming ? "← " : "→ ") + peer) + theme.fg("dim", " · " + kind);
     const content = original ? m.body : ref.event === "answered" ? m.answer : null;
+    const quote = original ? "" : theme.fg("dim", " · " + m.body.replaceAll("\n", " ").slice(0, 64));
     const details = expanded ? theme.fg("dim", `\nthread ${topic(m)} · id ${m.id}`) : "";
     const hint = incoming && original && m.state === "delivered" && m.kind === "ask"
       ? theme.fg("dim", "\n/peer reply <text> · /peer handle") : "";
-    return new Text(header + (content ? "\n" + content : "") + hint + details, 0, 0);
+    return new Text(header + quote + (content ? "\n" + content : "") + hint + details, 0, 0);
   }
 }
