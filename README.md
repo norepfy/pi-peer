@@ -17,8 +17,10 @@ Exchange messages and questions between named local Pi sessions in the same acco
 Requires a trusted terminal UI (TUI), Pi >= 1.10, Node.js >= 22.20, the same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`), and a durable session file (send at least one ordinary prompt first).
 
 ```sh
-pi install git:github.com/norepfy/pi-peer
+pi install npm:pi-buff-peer
 ```
+
+Choose one source (Git alternative, also used by `pibuff`: `pi install git:github.com/norepfy/pi-peer`). Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
 
 Reload both trusted TUI sessions. To load temporarily instead: `pi -e /absolute/path/to/pi-peer/extensions/index.ts`.
 

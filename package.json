@@ -1,15 +1,23 @@
 {
-  "name": "@norepfy/pi-peer",
+  "name": "pi-buff-peer",
   "version": "0.1.0",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/norepfy/pi-peer.git"
+  },
   "type": "module",
   "description": "Exchange messages by name between local Pi sessions.",
   "license": "SEE LICENSE IN LICENSE",
   "keywords": ["pi-package"],
   "files": ["extensions", "assets", "README.zh.md"],
-  "pi": { "extensions": ["./extensions/index.ts"] },
+  "pi": {
+    "image": "https://raw.githubusercontent.com/norepfy/pi-buff/cf74a90a539a19be178462eb4ffbb2b61cd3116f/assets/pi-peer.png",
+    "extensions": ["./extensions/index.ts"]
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0",
-    "@earendil-works/pi-tui": ">=1.10.0"
+    "@earendil-works/pi-tui": ">=1.10.0",
+    "@earendil-works/pi-ai": ">=1.10.0",
+    "typebox": "*"
   }
 }
