@@ -7,12 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 export const unnamed = "(unnamed)";
 export type Contact = { owner: string; name: string; revision: string };
 export type Thread = { owner: string; name: string; thread: string };
-export type ChatEvent = { id: string; event: "message" | "answered" | "declined" | "interrupted" | "final" };
+type ChatEvent = { id: string; event: "message" | "answered" | "interrupted" };
 export type Mail = {
   thread: string | null;
   id: string; sender: string; recipient: string; fromName: string; toName: string;
   kind: "tell" | "ask"; body: string; sent: number;
-  state: "delivered" | "started" | "waiting" | "seen" | "interrupted" | "answered" | "declined";
+  state: "delivered" | "started" | "waiting" | "seen" | "interrupted" | "answered";
   answer: string | null; parent: string | null;
 };
 
@@ -105,46 +105,26 @@ export class Mailbox {
     }
   }
 
-  // name is a preference. Only a non-null key claims it. Upgrade previous
-  // names as preferences, not live contacts, preserving queued deliveries.
+  // name is a preference. Only a non-null key claims it.
   private init() {
-    const db = this.db;
-    const table = (name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-    if (db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='parent'").get()) return;
-    const upgrade = !!table("contacts");
-    db.exec(`
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS contacts(owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE, revision TEXT NOT NULL);
-      UPDATE contacts SET key=NULL;
       CREATE TABLE IF NOT EXISTS mail(
         seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
         sender TEXT NOT NULL, recipient TEXT NOT NULL, fromName TEXT NOT NULL, toName TEXT NOT NULL,
         kind TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'delivered',
-        answer TEXT, thread TEXT, UNIQUE(sender, nonce)
+        answer TEXT, thread TEXT, parent TEXT, UNIQUE(sender, nonce)
       );
-      ALTER TABLE mail ADD COLUMN parent TEXT;
-      CREATE UNIQUE INDEX clarification ON mail(parent) WHERE parent IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS clarification ON mail(parent) WHERE parent IS NOT NULL;
       CREATE INDEX IF NOT EXISTS inbox ON mail(recipient, seq);
       CREATE TABLE IF NOT EXISTS chat_events(
         seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, id TEXT NOT NULL, event TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS pending_chat ON chat_events(owner,seq);
-    `);
-    if (upgrade) {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='thread'").get()) {
-        db.exec(`ALTER TABLE mail ADD COLUMN thread TEXT;
-          INSERT INTO chat_events(owner,id,event) SELECT recipient,id,'message' FROM mail WHERE opened=0 ORDER BY seq;
-          INSERT INTO chat_events(owner,id,event) SELECT sender,id,state FROM mail
-            WHERE updated=1 AND state IN ('answered','declined','interrupted') ORDER BY seq;`);
-      }
-      if (table("clarifications")) db.exec("UPDATE mail SET parent=c.parent FROM clarifications c WHERE mail.id=c.id");
-      db.exec(`DROP TABLE IF EXISTS clarifications; DROP TABLE IF EXISTS transient;
-        DROP TRIGGER IF EXISTS chat_message; DROP TRIGGER IF EXISTS chat_result;`);
-    }
-    db.exec(`
-      CREATE TRIGGER chat_message AFTER INSERT ON mail BEGIN
+      CREATE TRIGGER IF NOT EXISTS chat_message AFTER INSERT ON mail BEGIN
         INSERT INTO chat_events(owner,id,event) VALUES(NEW.recipient,NEW.id,'message');
       END;
-      CREATE TRIGGER chat_result AFTER UPDATE OF state ON mail
+      CREATE TRIGGER IF NOT EXISTS chat_result AFTER UPDATE OF state ON mail
       WHEN NEW.state IN ('answered','interrupted') AND NEW.state<>OLD.state BEGIN
         INSERT INTO chat_events(owner,id,event) VALUES(NEW.sender,NEW.id,NEW.state);
       END;
@@ -167,17 +147,15 @@ export class Mailbox {
           const progress = mail.thread && mail.kind === "tell";
           this.db.prepare("UPDATE mail SET state=? WHERE id=?").run(progress ? "seen" : "started", id);
           batch.push({ mail, event, target: progress ? undefined : mail, clarification: !!mail.parent });
-        } else if (mail.sender === this.owner && event !== "final" && event === mail.state) {
-          const parent = mail.parent;
-          if (!parent || event === "interrupted") {
+        } else if (mail.sender === this.owner && event === mail.state) {
+          if (event === "answered" && mail.parent) {
+            // Only the matching clarification can reopen a waiting request.
+            const target = this.db.prepare(`UPDATE mail SET state='started' WHERE id=? AND recipient=?
+              AND state='waiting' RETURNING *`).get(mail.parent, this.owner) as Mail | undefined;
+            if (target) batch.push({ mail, event, target });
+          } else if (event === "answered" || event === "interrupted") {
             batch.push({ mail, event });
-            continue;
           }
-          // Only the matching clarification can reopen a waiting request.
-          const target = this.db.prepare(`UPDATE mail SET state=? WHERE id=? AND recipient=?
-            AND state='waiting' RETURNING *`).get(event === "answered" ? "started" : "interrupted",
-              parent, this.owner) as Mail | undefined;
-          if (target) batch.push({ mail, event, target: event === "answered" ? target : undefined });
         }
       }
       return batch;

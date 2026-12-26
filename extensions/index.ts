@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -125,7 +126,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     const batch = call && turns.processing;
     switch (op) {
       case "list":
-        return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers.";
+        return { text: box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers." };
       case "name": {
         const value = alias(name);
         if (call) {
@@ -145,7 +146,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         clearInterval(retry);
         box.name(value);
         refresh();
-        return label(box.owner, value);
+        return { text: label(box.owner, value) };
       }
       case "ask":
       case "tell": {
@@ -160,7 +161,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const result = box.send(to, op, text, call.nonce, op === "ask" ? parent?.id : undefined);
         if (result.created && call.origin && !(op === "tell" && key))
           turns.defer(result.id, call.origin.defer(), call.origin.signal);
-        return summary(box.get(result.id));
+        return { text: summary(box.get(result.id)), to: contact(to) };
       }
       case "reply": {
         if (name) throw Error("Use a reply id, not a name.");
@@ -168,7 +169,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const mail = batch ? turns.target(id, thread) : box.get(id);
         if (thread && thread !== topic(mail)) throw Error("Wrong thread for this reply.");
         box.respond(mail.id, text);
-        return "Message answered → " + label(mail.sender, mail.fromName);
+        const to = label(mail.sender, mail.fromName);
+        return { text: "Message answered → " + to, to };
       }
       default: throw Error("Unknown peer operation.");
     }
@@ -176,7 +178,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
 
   async function command(args: string) {
     const input = args.trim();
-    if (!input) return action({ op: "list" });
+    if (!input) return (await action({ op: "list" })).text;
     if (input === "leave") {
       mailbox().leave();
       clearInterval(retry);
@@ -184,11 +186,27 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       return "Name released and forgotten.";
     }
     const match = /^name\s+(\S+)$/.exec(input);
-    return match ? action({ op: "name", name: match[1] }) : copy.help;
+    return match ? (await action({ op: "name", name: match[1] })).text : copy.help;
   }
 
-  pi.registerTool({
+  pi.registerTool<typeof parameters, { to?: string }, { header?: Text }>({
     name: "peer", label: "Peer", executionMode: "sequential", description: copy.toolDescription, parameters,
+    renderShell: "self",
+    renderCall(args, theme, { expanded, outputPad, state }) {
+      // Keep the call visible until a result actually replaces its heading.
+      const suffix = expanded ? " " + JSON.stringify(args) : theme.fg("dim", " · " + (args.op ?? "…"));
+      state.header = new Text(copy.tag(theme) + suffix, outputPad, 0);
+      return state.header;
+    },
+    renderResult(result, { expanded, isPartial }, theme, { args, outputPad, isError, state }) {
+      const to = result.details?.to;
+      if (!expanded && !isPartial && !isError && to && typeof args.op === "string" && typeof args.text === "string") {
+        state.header?.setText(copy.line(theme, "→", to, args.op, null));
+        return new Text(theme.fg("customMessageText", stripVTControlCharacters(args.text.trim())), outputPad, 0);
+      }
+      const text = stripVTControlCharacters(result.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"));
+      return new Text(theme.fg(isError ? "error" : "toolOutput", text), outputPad, 0);
+    },
     async execute(callId, request, signal) {
       current();
       const nonce = JSON.stringify([ctx.sessionManager.getLeafId(), callId]);
@@ -205,8 +223,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         if (rev !== revision) throw Error("Request changed.");
       }
       signal?.throwIfAborted();
-      const text = await action(request, { nonce, signal, origin });
-      return { content: [{ type: "text", text }], details: {} };
+      const { text, to } = await action(request, { nonce, signal, origin });
+      return { content: [{ type: "text", text }], details: { to } };
     },
   });
 
@@ -275,7 +293,7 @@ export default function peer(pi: ExtensionAPI) {
       ? start(pi, ctx, entry, reason) : undefined;
   }
   const managed = process.env.PI_SESSION_ENTRY === "managed";
-  // A legacy/background worker without an entrance must never fall back to
+  // A background worker without an entrance must never fall back to
   // the trusted interactive surface. Only the host can opt into managed input.
   if (!managed && Object.keys(process.env).some(key => /^PI_.+_WORKER$/.test(key) && process.env[key] === "1")) return;
   if (managed) {
@@ -295,7 +313,7 @@ export default function peer(pi: ExtensionAPI) {
   pi.on("session_shutdown", event => { active?.close(event.reason === "reload"); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
-  pi.registerMessageRenderer("peer", message => new Text(String(message.content), 1, 0));
+  pi.registerMessageRenderer("peer", copy.incoming);
   pi.on("before_agent_start", event => { active?.before(event.messageType === "user"); });
   pi.on("agent_start", () => active?.running());
   pi.on("message_start", ({ message }) => active?.message(message));

@@ -57,10 +57,11 @@ export class Turns {
     this.flush(box, ctx);
     if (this.pending) return;
     const rows = box.take().filter(({ mail, event }) => {
-      const d = event !== "message" && this.destinations.get(mail.id);
-      if (!d || (event !== "answered" && event !== "declined")) return true;
+      if (event !== "answered" || !mail.answer) return true;
+      const d = this.destinations.get(mail.id);
+      if (!d) return true;
       this.destinations.delete(mail.id);
-      void d.deliver(mail.answer ?? "Question declined.", d.signal).catch(() =>
+      void d.deliver(mail.answer, d.signal).catch(() =>
         ctx.ui.notify("Could not return peer answer to its original entrance.", "warning"));
       return false;
     });
