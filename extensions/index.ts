@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { Text } from "@earendil-works/pi-tui";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { direct } from "./direct.ts";
-import { Answers, terms } from "./answers.ts";
-import { Chat, chatType, label, topic, type ChatEntry } from "./chat.ts";
-import { Turns, turnScope, type Destination } from "./turns.ts";
+import { Turns, label, topic } from "./turns.ts";
 import * as copy from "./copy.ts";
-import { alias, canAnswer, databaseBusy, identity, Mailbox, pageSize, peekContacts, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, identity, Mailbox, pageSize, peekContacts, unnamed, type Contact, type Mail } from "./mailbox.ts";
 
 const operations = ["list", "name", "tell", "ask", "inbox", "sent", "read", "reply"] as const;
 const parameters = Type.Object({
@@ -27,38 +24,26 @@ const contact = (c: Pick<Contact, "owner" | "name">) => label(c.owner, c.name);
 function summary(m: Mail) {
   const from = label(m.sender, m.fromName);
   const to = label(m.recipient, m.toName);
-  const source = m.state === "answered" ? (m.model ? " · brief via " + m.model : " · manual") : "";
-  return `${m.id} · ${from} → ${to} · ${m.kind} · ${m.state}${source} · thread ${topic(m)}`;
+  return `${m.id} · ${from} → ${to} · ${m.kind} · ${m.state} · thread ${topic(m)}`;
 }
 
-function body(m: Mail) {
-  return [copy.untrustedLabel, summary(m), new Date(m.sent).toISOString(), m.body,
-    ...(m.answer ? ["Reply:", m.answer] : [])].join("\n");
-}
-
-type Authorize = (preview?: string, signal?: AbortSignal) => Promise<void>;
-
-type Origin = { input: string; signal?: AbortSignal; authorize?: Authorize; defer?: () => Destination };
-type Entrance = { ctx: ExtensionContext; current(): Required<Origin> };
-type Call = { nonce: string; signal?: AbortSignal; origin?: Origin };
+type Origin = {
+  input: string;
+  signal: AbortSignal;
+  authorize(preview?: string, signal?: AbortSignal): Promise<void>;
+  defer(): (text: string, signal: AbortSignal) => Promise<void>;
+};
+type Entrance = { ctx: ExtensionContext; current(): Origin };
 
 function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason?: string) {
-  let localInput: Origin | undefined;
-  let inputRevision = 0;
-  let ordinaryUsed = false;
-  let pending: ReturnType<Mailbox["replyRoutes"]> | undefined;
+  let local = false;
+  let initialUser = false;
+  let running = false;
+  let revision = 0;
+  const turns = new Turns();
   const session = ctx.sessionManager.getSessionId();
   const file = ctx.sessionManager.getSessionFile();
   const directory = join(getAgentDir(), "pi-peer");
-  const answers = new Answers();
-  const turns = new Turns();
-  const chat = new Chat();
-  let policyRevision = 0;
-  function revoke() {
-    policyRevision++;
-    answers.revoke();
-    turns.revoke();
-  }
   let store: Mailbox | undefined;
   let timer: NodeJS.Timeout | undefined;
   let retry: NodeJS.Timeout | undefined;
@@ -76,23 +61,15 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     try {
       current();
       store.checkSaved();
-      const permit = answers.status(store, ctx);
       const name = store.self()?.name;
-      const next = [name && `😎 ${name}`, permit, turns.status(store)]
-        .filter(Boolean).join(" · ") || undefined;
+      const next = name && "😎 " + name;
       if (status !== next) {
         ctx.ui.setStatus("pi-peer", next);
         status = next;
       }
-      if (!checkAnswers) return;
-      if (!prompts && ctx.isIdle() && !ctx.hasPendingMessages()) chat.display(pi, ctx, store);
-      if (ready() && turns.poll(pi, store, ctx)) return;
-      void answers.poll(pi, ctx, store, ready).catch(disable);
+      if (checkAnswers && ctx.model && !running && !prompts && ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.ui.getEditorText())
+        turns.poll(pi, ctx, store);
     } catch (error) { disable(error); }
-  }
-
-  function ready() {
-    return !prompts && ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.ui.getEditorText();
   }
 
   function disable(error: unknown) {
@@ -117,7 +94,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
           ? [{ value, label: (op + " " + args).trimEnd(), description }] : [];
       });
     }
-    const match = /^(tell|ask|permit|allow)\s+(\S*)$/.exec(input);
+    const match = /^(tell|ask)\s+(\S*)$/.exec(input);
     if (!match) return null;
     const [, op, partial] = match;
     const key = partial.normalize("NFKC").toLowerCase();
@@ -126,10 +103,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       if (!file) return null;
       const me = owner();
       const rows = store?.contacts() ?? peekContacts(directory);
-      const needsText = op === "ask" || op === "tell";
-      if (!needsText && rows.some(c => c.name.toLowerCase() === key)) return null;
       return rows.filter(c => c.owner !== me && c.name.toLowerCase().startsWith(key))
-        .map(c => ({ value: op + " " + c.name + (needsText ? " " : ""), label: c.name }));
+        .map(c => ({ value: op + " " + c.name + " ", label: c.name }));
     } catch { return null; } // Unavailable or busy; report errors only on submission.
   }
 
@@ -150,7 +125,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     clearInterval(timer);
     clearInterval(retry);
     if (status) ctx.ui.setStatus("pi-peer", undefined);
-    revoke();
+    revision++;
     // Cleanup writes can fail for the same reason polling failed. Mailbox.close
     // releases its handles in finally; never let that failure escape the timer.
     try { store?.close(reloading); }
@@ -160,53 +135,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   function free() {
     current();
     if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
-  }
-
-  async function approve(title: string, detail: string, signal?: AbortSignal, alternative?: "resume" | "progress", question?: string, remote?: Authorize) {
-    free();
-    const revision = policyRevision;
-    const preview = title + "\n" + detail + (alternative === "resume" && !remote
-      ? "\nOptional: resume once on reply (main model, tools, paid tokens; 30 min)." : "");
-    if (remote) {
-      await remote(preview, signal);
-      free();
-      if (revision !== policyRevision) throw Error("Cancelled.");
-      return;
-    }
-    // Reserve space for Pi's non-scrolling selector so Allow never authorizes unseen text.
-    const { columns, rows } = process.stdout;
-    if (!columns || columns < 48 || !rows) throw Error(copy.previewError);
-    const available = rows - (alternative ? 17 : 16) - wrapTextWithAnsi(preview, columns - 6).length;
-    if (available < 0) throw Error(copy.previewError);
-    // Large incoming questions can't be shortened by the recipient. Present all
-    // pages with the same scope/identity and never offer consent mid-preview.
-    const lines = question ? wrapTextWithAnsi(question, columns - 6) : [];
-    const pageLines = lines.length <= available ? available : available - 1;
-    if (question && pageLines < 1) throw Error(copy.previewError);
-    const resized = new AbortController();
-    const cancel = () => resized.abort();
-    const guard = signal ? AbortSignal.any([signal, resized.signal]) : resized.signal;
-    process.stdout.once("resize", cancel);
-    try {
-      const choices = alternative === "progress"
-        ? ["Cancel", "Send final answer (close request)", "Send progress instead (keep open)"]
-        : ["Cancel", "Allow"];
-      if (alternative === "resume") choices.push("Allow + resume once");
-      const pages = question ? Math.ceil(lines.length / pageLines) : 1;
-      for (let i = 0; i < pages; i++) {
-        const last = i + 1 === pages;
-        const options = last ? choices : ["Cancel", "Next page"];
-        const heading = pages > 1 ? "\nPreview " + (i + 1) + "/" + pages : "";
-        const chunk = question ? "\n" + lines.slice(i * pageLines, (i + 1) * pageLines).join("\n") : "";
-        const result = await ctx.ui.select(preview + heading + chunk, options, { signal: guard, blockedKind: "permission" });
-        current();
-        if (!result || result === "Cancel" || !options.includes(result) || guard.aborted || revision !== policyRevision) throw Error("Cancelled.");
-        if (last) return result === choices[2] ? alternative : undefined;
-      }
-      throw Error("Cancelled.");
-    } finally {
-      process.stdout.off("resize", cancel);
-    }
   }
 
   async function choose(box: Mailbox, mode: Parameters<Mailbox["choices"]>[0], title: string) {
@@ -234,103 +162,64 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     }
   }
 
-  async function action(request: Request, call?: Call) {
-    const origin = call?.origin;
-    const confirm = (title: string, preview: string, alternative?: "resume" | "progress") =>
-      approve(title, preview, call?.signal, alternative, undefined, origin?.authorize);
-    const { op, name = "", id = "", text = "", page = 1 } = request;
+  async function action(request: Request, call?: { nonce: string; signal?: AbortSignal; origin?: Origin }) {
+    const { op, name = "", id = "", text = "", page = 1, thread } = request;
     const box = mailbox();
-    if (request.thread !== undefined && (name || (op !== "ask" && op !== "tell" && op !== "reply"))) {
-      throw Error("Use a name or a thread, not both.");
-    }
-    async function quote(...targets: string[]) {
-      if (!origin || ordinaryUsed) return;
-      const revision = inputRevision, policy = policyRevision;
-      const value = await direct(pi, ctx, origin.input, String(op), targets, call?.signal);
-      current();
-      call?.signal?.throwIfAborted();
-      origin.signal?.throwIfAborted();
-      if (revision !== inputRevision || policy !== policyRevision) throw Error("Request changed.");
-      if (value) ordinaryUsed = true;
-      return value;
-    }
+    if (thread !== undefined && (name || !["ask", "tell", "reply"].includes(String(op)))) throw Error("Use a name or a thread, not both.");
+    const batch = call && turns.processing;
     switch (op) {
       case "list":
-        return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No peers yet. /peer name Alice";
+        return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No peers yet.";
       case "name": {
         const value = alias(name);
         if (call) {
           const before = box.self();
-          await confirm(copy.nameWarning, `${before?.name ?? unnamed} → ${value}`);
-          if (box.self()?.revision !== before?.revision) throw Error("Peer name changed. Try again.");
+          const rev = revision;
+          const preview = `${before?.name ?? unnamed} → ${value}. Local peers can send tasks to this agent with its current tools and permissions.`;
+          if (call.origin) await call.origin.authorize(preview, call.signal);
+          else {
+            free();
+            if (!await ctx.ui.confirm("Publish this peer name?", preview, { signal: call.signal }))
+              throw Error("Cancelled.");
+          }
+          current();
+          call.signal?.throwIfAborted();
+          if (revision !== rev || box.self()?.revision !== before?.revision) throw Error("Session changed.");
         }
         clearInterval(retry);
         box.name(value);
-        revoke();
         refresh();
         return label(box.owner, value);
       }
-      case "tell":
-      case "ask": {
-        const to = request.thread !== undefined ? box.thread(request.thread) : box.lookup(name);
-        const ordinary = await quote(request.thread ?? to.name);
-        const payload = ordinary?.text ?? plain(text);
-        const preview = `${op} → ${contact(to)}${request.thread ? " · thread " + request.thread : ""}\n${payload}`;
-        const resume = call && !ordinary && await confirm(copy.sendWarning, preview, op === "ask" ? "resume" : undefined);
-        const conversation = ordinary && origin && op === "ask"
-          ? { request: origin.input, deliver: origin.defer?.(), signal: origin.signal } : undefined;
-        call?.signal?.throwIfAborted();
-        const { id: key, created } = box.send(to, op, payload, call?.nonce ?? randomUUID());
-        if (!call) {
-          const ack = op === "ask" ? "Question delivered · /peer wait to resume on reply" : "Message delivered.";
-          return ack + (box.temporary ? " · Unsaved session: replies cannot reach you after exit." : "");
-        }
-        if (created && (conversation || resume === "resume")) turns.wait(key, conversation);
-        const sent = box.get(key);
-        if (conversation) return summary(sent) + (created
-          ? " · Reply will be summarized automatically. Acknowledge dispatch only; do not poll or read."
-          : " · Duplicate; no new wait.");
-        return summary(sent) + (sent.state === "delivered" && op === "ask" ? " · not yet answered" : "");
+      case "ask":
+      case "tell": {
+        // Only a live request can start a clarification. No autonomous
+        // forwarding, new conversations or replies to final answers.
+        const parent = batch ? turns.target(id, thread) : undefined;
+        if (parent && (name || (!id && !thread))) throw Error("Continue this request with its thread or replyTo id.");
+        const key = parent ? topic(parent) : thread;
+        const to = key ? box.thread(key) : box.lookup(name);
+        if (parent && box.get(parent.id).state !== "started") throw Error("Request is no longer active.");
+        const result = box.send(to, op, text, call?.nonce ?? randomUUID(), op === "ask" ? parent?.id : undefined);
+        if (result.created && call?.origin && !(op === "tell" && key))
+          turns.defer(result.id, call.origin.defer(), call.origin.signal);
+        return (call ? summary(box.get(result.id)) : result.id + " delivered.") + (box.temporary ? " · Unsaved session: replies cannot reach you after exit." : "");
       }
       case "inbox":
       case "sent":
         return box.list(op, page).map(summary).join("\n") || "No messages on this page.";
       case "read": {
-        const mail = box.get(id);
-        if (call) await confirm(copy.readWarning, summary(mail));
-        return body(box.read(id));
+        const mail = box.read(id);
+        return [summary(mail), new Date(mail.sent).toISOString(), mail.body,
+          ...(mail.answer ? ["Reply:", mail.answer] : [])].join("\n");
       }
       case "reply": {
-        if (call && !origin && (name || !id)) throw Error("Reply with the specific message id, not a name.");
-        // Only a target independently extracted from this user's words
-        // may disambiguate two senders. A model-supplied ID cannot do so.
-        const routes = new Map(call ? pending?.routes : undefined);
-        if (call && !id && pending?.unique && !canAnswer(box.get(pending.unique.id)))
-          throw Error("Choose a specific question ID from inbox.");
-        if (origin?.authorize || (routes.has("") && chat.lastSender(ctx, box) !== pending?.unique?.sender))
-          routes.delete("");
-        for (const [target, key] of routes) if (id && key !== id) routes.delete(target);
-        const explicit = !!id && origin?.input.includes(id);
-        const ordinary = await quote(...(explicit ? [id] : routes.keys()));
-        const key = id || (call && (ordinary ? routes.get(ordinary.target) : pending?.unique?.id));
-        if (call && !key) throw Error("Choose a specific question ID from inbox.");
-        const mail = key ? box.get(key) : await choose(box, "reply", "Reply to which message?");
-        if (request.thread !== undefined && request.thread !== topic(mail)) throw Error("Wrong thread for this reply.");
-        if (mail.recipient !== box.owner || !canAnswer(mail)) {
-          throw Error("Not an open message in your inbox.");
-        }
-        if (call && name && box.lookup(name).owner !== mail.sender) throw Error("Reply recipient mismatch.");
-        const payload = ordinary?.text ?? plain(text);
-        if (call && !ordinary) {
-          const choice = await confirm(copy.replyWarning, summary(mail) + "\n" + payload,
-            mail.kind === "ask" ? "progress" : undefined);
-          if (choice === "progress") {
-            const { id: key } = box.send(box.thread(topic(mail)), "tell", payload, call.nonce);
-            return summary(box.get(key)) + " · progress only, not a final answer";
-          }
-        }
-        box.respond(mail.id, payload, explicit ? undefined : ordinary?.target);
-        return call ? summary(box.get(mail.id)) : "Message answered → " + label(mail.sender, mail.fromName);
+        if (name) throw Error("Use a reply id, not a name.");
+        if (call && !batch && !id) throw Error("Use the specific message id.");
+        const mail = batch ? turns.target(id, thread) : id ? box.get(id) : await choose(box, "reply", "Reply to which message?");
+        if (thread && thread !== topic(mail)) throw Error("Wrong thread for this reply.");
+        box.respond(mail.id, text);
+        return "Message answered → " + label(mail.sender, mail.fromName);
       }
       default: throw Error("Unknown peer operation.");
     }
@@ -338,84 +227,28 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
 
   async function command(args: string) {
     const [, op = "list", target = "", text = ""] = /^(\S+)?(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(args.trim())!;
-    if (op === "help") return copy.help;
-    if (op === "revoke") {
-      revoke();
-      refresh();
-      return "Auto-answers and pending wake-ups off.";
-    }
     if (text && !["tell", "ask", "reply"].includes(op)) return copy.help;
     if (op === "leave" && !target) {
       const box = mailbox();
-      revoke();
       clearInterval(retry);
       box.leave();
       refresh();
       return "Unlisted.";
     }
-    if (op === "reply" && !/^[a-f0-9]{16}$/.test(target)) {
+    if (op === "reply") {
+      if (/^[a-f0-9]{16}$/.test(target)) return action({ op, id: target, text });
       if (text && /^[a-f0-9]{8,}$/i.test(target)) throw Error("Use the full 16-character message ID.");
       return action({ op, text: args.trim().slice(op.length).trimStart() });
     }
     if ((op === "ask" || op === "tell") && target === ".") {
-      const box = mailbox();
-      const root = await choose(box, "topic", "Continue which conversation?");
+      const root = await choose(mailbox(), "topic", "Continue which conversation?");
       return action({ op, thread: root.id, text });
     }
-    if (op === "decline" || op === "handle" || op === "wait") {
+    if (op === "decline") {
       const box = mailbox();
-      const item = target ? box.get(target) :
-        await choose(box, op, "Which question?");
-      if (item.kind !== "ask" || (item.sender === box.owner) !== (op === "wait")) throw Error("Wrong question.");
-      if (op === "decline") {
-        box.respond(item.id);
-        return "Question declined.";
-      }
-      const waiting = op === "wait";
-      if (!canAnswer(item) && !(waiting && item.state === "started")) {
-        throw Error(item.state === "started" ? "Auto-answer in progress." : "Question is no longer pending.");
-      }
-      if (!waiting && !ready()) throw Error("Finish the current turn or draft first.");
-      await approve(waiting ? copy.waitWarning : copy.handleWarning,
-        summary(item) + "\n" + turnScope, undefined, undefined, item.body);
-      // Only an initially pending question can get here. If its answer arrived
-      // during consent, arm that exact ID; never reopen an already settled wait.
-      const latest = box.get(item.id);
-      if (waiting ? latest.state === "declined" : !canAnswer(latest)) throw Error("Question is no longer pending.");
-      if (waiting) {
-        turns.wait(item.id);
-        refresh();
-        return "Will resume once on reply. /peer revoke to cancel.";
-      }
-      if (!ready()) throw Error("Finish the current turn or draft first.");
-      turns.handle(pi, box, item);
-      return "Sent to this session’s model.";
-    }
-    if (op === "allow" || op === "permit") {
-      const box = mailbox();
-      const sender = box.lookup(target);
-      const model = ctx.model;
-      if (!box.self()) throw Error("Set /peer name first.");
-      if (!model || model.api === "pi-virtual") throw Error("Select a physical model first.");
-      free();
-      if (op === "allow") {
-        await approve(copy.allowWarning, contact(sender) + "\n" + turnScope);
-        if (model !== ctx.model) throw Error("Model changed.");
-        turns.allow(box, sender);
-        answers.revoke();
-        refresh();
-        return "Wake once ← " + contact(sender) + ". /peer revoke to cancel.";
-      }
-      const draft = await ctx.ui.editor("Shareable brief → " + contact(sender));
-      if (!draft) return "Cancelled.";
-      const brief = plain(draft, 2000);
-      const scope = `${contact(sender)} · ${model.provider}/${model.id} · ${terms}`;
-      await approve(copy.grantWarning, scope + "\n" + brief);
-      if (model !== ctx.model) throw Error("Model changed.");
-      answers.grant(box, sender, brief, model);
-      turns.stopListening();
-      refresh();
-      return "Auto-answers → " + scope;
+      const item = target ? box.get(target) : await choose(box, "decline", "Which message?");
+      box.respond(item.id);
+      return "Message declined.";
     }
     const match = operations.find(key => key === op);
     if (!match) return copy.help;
@@ -425,10 +258,20 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   pi.registerTool({
     name: "peer", label: "Peer", executionMode: "sequential", description: copy.toolDescription, parameters,
     async execute(callId, request, signal) {
-      // Some providers reuse call IDs across turns. Only deduplicate within one source entry.
+      current();
       const nonce = JSON.stringify([ctx.sessionManager.getLeafId(), callId]);
-      const origin = localInput ?? entry?.current();
-      if (origin?.authorize) await origin.authorize(undefined, signal);
+      const origin = local || turns.processing ? undefined : entry?.current();
+      if (origin) {
+        const rev = revision;
+        await origin.authorize(undefined, signal);
+        // Quoted context is not the entrance's user input.
+        if (request.op === "read" || request.op === "reply" || ((request.op === "ask" || request.op === "tell") &&
+          (!request.name || !origin.input.includes(request.name)))) {
+          await origin.authorize(JSON.stringify(request), signal);
+        }
+        origin.signal.throwIfAborted();
+        if (rev !== revision) throw Error("Request changed.");
+      }
       signal?.throwIfAborted();
       const text = await action(request, { nonce, signal, origin });
       return { content: [{ type: "text", text }], details: {} };
@@ -464,19 +307,28 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
 
   return {
     command, complete, close,
-    input(value?: string) {
-      inputRevision++;
-      ordinaryUsed = false;
-      // Never route a bare reply to a question that arrived during inference.
-      pending = undefined;
-      try { pending = store?.replyRoutes(); } catch { /* no implicit recipient on storage errors */ }
-      localInput = value ? { input: value } : undefined;
+    before(user: boolean) { initialUser = user; },
+    running() { running = true; },
+    message(message: Parameters<Turns["start"]>[0]) {
+      // Context appended to the initial prompt is not a new entrance.
+      // A follow-up consumed in the same run is, even without settlement.
+      if (message.role === "assistant") initialUser = false;
+      if (message.role === "user" || (message.role === "custom" && !initialUser)) {
+        local = message.role === "user";
+        revision++;
+      }
+      if (store && !closed) turns.start(message, store, ctx);
+    },
+    end(message: Parameters<Turns["end"]>[0]) { turns.end(message); },
+    settled(aborted: boolean) {
+      local = initialUser = running = false;
+      revision++;
+      if (store && !closed) {
+        try { current(); turns.settle(store, ctx, aborted); }
+        catch (error) { disable(error); }
+      }
     },
     prompt(delta: number) { prompts = Math.max(0, prompts + delta); },
-    revoke,
-    render(ref: ChatEntry, expanded: boolean, theme: Parameters<Chat["render"]>[3]) {
-      if (store && !closed) return chat.render(store, ref, expanded, theme);
-    },
   };
 }
 
@@ -511,25 +363,15 @@ export default function peer(pi: ExtensionAPI) {
   pi.on("session_shutdown", event => { active?.close(event.reason === "reload"); active = undefined; });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
-  pi.on("model_select", () => active?.revoke());
-  pi.on("session_tree", () => active?.revoke());
-  // Pi may append extension context to the initial input batch. Later
-  // steering/continuations, unlike that context, start a distinct request.
-  let initialUser = false;
-  pi.on("before_agent_start", event => { initialUser = event.messageType !== "custom"; });
-  pi.on("message_start", ({ message }) => {
-    if (message.role === "assistant") initialUser = false;
-    if (message.role === "user") {
-      const text = typeof message.content === "string" ? message.content :
-        message.content.filter(c => c.type === "text").map(c => c.text).join("\n");
-      active?.input(text);
-    } else if (message.role === "custom" && !initialUser) active?.input();
-  });
-  pi.on("agent_settled", () => { initialUser = false; active?.input(); });
-  pi.registerEntryRenderer<ChatEntry>(chatType, (entry, { expanded }, theme) =>
-    entry.data && active?.render(entry.data, expanded, theme));
+  pi.registerMessageRenderer("peer", message => new Text(String(message.content), 1, 0));
+  pi.on("before_agent_start", event => { active?.before(event.messageType === "user"); });
+  pi.on("agent_start", () => active?.running());
+  pi.on("message_start", ({ message }) => active?.message(message));
+  pi.on("message_end", ({ message }) => active?.end(message));
+  pi.on("agent_settled", ({ aborted }) => active?.settled(aborted));
+  pi.on("session_tree", () => active?.settled(true));
   pi.registerCommand("peer", {
-    description: copy.commandDescription,
+    description: "Message local Pi sessions",
     getArgumentCompletions: prefix => active?.complete(prefix) ?? null,
     async handler(args, ctx) {
       if (!active) return ctx.ui.notify("Peer needs a trusted, persistent Pi TUI.", "warning");

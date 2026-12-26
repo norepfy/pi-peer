@@ -1,5 +1,10 @@
 # pi-peer
 
+## [0.5.0]
+
+- Messages now run in the recipient’s main session with its context, tools and existing approvals. Use aliases only among trusted local sessions. This also applies to existing aliases and pending offline messages.
+- Busy sessions take one ordered input per batch and reply to each origin separately. Removed the separate responder and its permission and wake controls.
+
 ## [0.4.0]
 
 - Ask a named session in your own words and receive a final answer automatically. Direct exchanges no longer need per-step confirmations. Separate reads, alias changes and sensitive actions still require approval.
