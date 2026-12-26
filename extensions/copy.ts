@@ -21,9 +21,25 @@ export const help = [
 
 export const tag = (theme: Theme) => theme.fg("customMessageLabel", theme.bold("[peer]"));
 
-export function line(theme: Theme, arrow: "←" | "→", peer: string, kind: string, body: string | null) {
-  const name = peer.startsWith(unnamed + "#") ? peer : peer.replace(/#[a-f0-9]{8}$/, "");
-  const header = tag(theme) + " " + theme.fg("accent", arrow + " " + name) + theme.fg("dim", " · " + kind);
+const incomingVerbs = new Map([
+  ["ask", "asks"],
+  ["tell", "says"],
+  ["reply", "replies"],
+  ["clarify", "follows up"],
+  ["progress", "reports progress"],
+  ["interrupted", "was interrupted"],
+]);
+const outgoingVerbs = new Map([["ask", "ask"], ["tell", "tell"], ["reply", "reply to"]]);
+
+export function line(theme: Theme, direction: "from" | "to", peer: string, kind: string, body: string | null) {
+  const name = peer.startsWith(unnamed + "#")
+    ? "unnamed peer " + peer.slice(unnamed.length)
+    : peer.replace(/#[a-f0-9]{8}$/, "");
+  const contact = theme.fg("accent", name);
+  const verb = (direction === "from" ? incomingVerbs : outgoingVerbs).get(kind);
+  const phrase = !verb ? `${direction} ${contact} · ${kind}`
+    : direction === "from" ? `${contact} ${verb}` : `${verb} ${contact}`;
+  const header = tag(theme) + " " + phrase;
   return header + (body ? "\n" + theme.fg("customMessageText", body) : "");
 }
 
@@ -35,7 +51,7 @@ export const incoming: MessageRenderer = (message, { expanded, outputPad }, them
     try {
       const rows = raw.split("\n").slice(1).map(row => {
         const { from, kind, text, question } = JSON.parse(row);
-        return line(theme, "←", plain(from), plain(kind), plain(text ?? question, 64_000));
+        return line(theme, "from", plain(from), plain(kind), plain(text ?? question, 64_000));
       });
       return new Text(rows.join("\n\n"), outputPad, 0);
     } catch { /* Show unfamiliar transcript formats verbatim. */ }

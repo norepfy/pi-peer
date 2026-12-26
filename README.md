@@ -54,4 +54,4 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 /peer leave         Release and forget the alias, keeping messages
 ```
 
-Tab completes commands. Aliases are case-insensitive, up to 32 letters (including Chinese), digits, `-` or `_`. Send, follow up and reply in natural language. An `(unnamed)#…` label is not a contact; use the original conversation.
+Tab completes commands. Aliases are case-insensitive, up to 32 letters (including Chinese), digits, `-` or `_`. Send, follow up and reply in natural language. An `unnamed peer #…` label is not a contact; use the original conversation.

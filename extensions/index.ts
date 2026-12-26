@@ -201,7 +201,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     renderResult(result, { expanded, isPartial }, theme, { args, outputPad, isError, state }) {
       const to = result.details?.to;
       if (!expanded && !isPartial && !isError && to && typeof args.op === "string" && typeof args.text === "string") {
-        state.header?.setText(copy.line(theme, "→", to, args.op, null));
+        state.header?.setText(copy.line(theme, "to", to, args.op, null));
         return new Text(theme.fg("customMessageText", stripVTControlCharacters(args.text.trim())), outputPad, 0);
       }
       const text = stripVTControlCharacters(result.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"));
