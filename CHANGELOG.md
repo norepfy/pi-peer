@@ -1,5 +1,11 @@
 # pi-peer
 
+## [0.6.0]
+
+- Use `/peer` to list online peers, `/peer name <alias>` to set a name and `/peer leave` to forget it. Send messages and follow up in natural language instead of using mailbox commands.
+- Names are released on exit or crash and restored on resume if available. Offline sessions no longer accept new messages. Accepted requests and replies stay with the original session.
+- Restart all sessions sharing the same Pi profile when upgrading.
+
 ## [0.5.0]
 
 - Messages now run in the recipient’s main session with its context, tools and existing approvals. Use aliases only among trusted local sessions. This also applies to existing aliases and pending offline messages.

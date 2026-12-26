@@ -134,7 +134,7 @@ export class Turns {
       ctx.ui.notify(String(error), "warning");
     }
     try {
-      if (box.interrupt()) ctx.ui.notify("Peer request unfinished. Check /peer inbox; no automatic retry.", "warning");
+      if (box.interrupt()) ctx.ui.notify("Peer request unfinished. No automatic retry.", "warning");
       this.pending = undefined;
     } catch (error) {
       if (!databaseBusy(error)) throw error;

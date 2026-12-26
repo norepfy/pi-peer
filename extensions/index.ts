@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
@@ -7,16 +6,15 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import { Type, type Static } from "typebox";
 import { Turns, label, topic } from "./turns.ts";
 import * as copy from "./copy.ts";
-import { alias, databaseBusy, identity, Mailbox, pageSize, peekContacts, unnamed, type Contact, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, identity, Mailbox, unnamed, type Contact, type Mail } from "./mailbox.ts";
 
-const operations = ["list", "name", "tell", "ask", "inbox", "sent", "read", "reply"] as const;
+const operations = ["list", "name", "tell", "ask", "reply"] as const;
 const parameters = Type.Object({
   op: StringEnum(operations),
   name: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
   id: Type.Optional(Type.String()),
   thread: Type.Optional(Type.String({ pattern: "^[a-f0-9]{16}$", description: "Existing thread ID only, instead of name" })),
-  page: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 type Request = Static<typeof parameters>;
 
@@ -60,7 +58,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     if (!store || closed) return;
     try {
       current();
-      store.checkSaved();
       const name = store.self()?.name;
       const next = name && "😎 " + name;
       if (status !== next) {
@@ -75,7 +72,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   function disable(error: unknown) {
     if (closed || databaseBusy(error)) return;
     close();
-    ctx.ui.notify("Peer mailbox unavailable; reload to recover.", "warning");
+    ctx.ui.notify("Peer unavailable; reload to recover.", "warning");
   }
 
   function owner() {
@@ -87,32 +84,16 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
 
   function complete(prefix: string) {
     const input = prefix.trimStart();
-    if (!/\s/.test(input)) {
-      return copy.commands.flatMap(([op, args, description]) => {
-        const value = args.startsWith("<") || op === "reply" ? op + " " : op;
-        return op.startsWith(input) && input !== value
-          ? [{ value, label: (op + " " + args).trimEnd(), description }] : [];
-      });
-    }
-    const match = /^(tell|ask)\s+(\S*)$/.exec(input);
-    if (!match) return null;
-    const [, op, partial] = match;
-    const key = partial.normalize("NFKC").toLowerCase();
-    try {
-      current();
-      if (!file) return null;
-      const me = owner();
-      const rows = store?.contacts() ?? peekContacts(directory);
-      return rows.filter(c => c.owner !== me && c.name.toLowerCase().startsWith(key))
-        .map(c => ({ value: op + " " + c.name + " ", label: c.name }));
-    } catch { return null; } // Unavailable or busy; report errors only on submission.
+    if (/\s/.test(input)) return null;
+    return copy.commands.filter(c => c.value.startsWith(input) && c.value !== input);
   }
 
-  function mailbox() {
+  function mailbox(launchName?: string) {
     current();
     if (!file) throw Error("Use a persistent Pi session.");
     if (!store) {
-      store = new Mailbox(directory, owner(), file);
+      store = new Mailbox(directory, owner(), launchName);
+      if (store.notice) ctx.ui.notify(store.notice, "warning");
       timer = setInterval(() => refresh(true), 1000);
       timer.unref();
     }
@@ -137,39 +118,14 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
   }
 
-  async function choose(box: Mailbox, mode: Parameters<Mailbox["choices"]>[0], title: string) {
-    let offset = 0;
-    for (;;) {
-      const rows = box.choices(mode, offset);
-      if (!rows.length) throw Error("No matching conversation.");
-      const note = mode === "reply" && rows[0].kind === "tell";
-      if (!offset && rows.length === 1 && !note) return rows[0];
-      free();
-      const items = rows.slice(0, pageSize);
-      const labels = items.map(m => {
-        const peer = m.sender === box.owner ? label(m.recipient, m.toName) : label(m.sender, m.fromName);
-        return `${peer} · ${m.kind} · ${m.id} · ${m.body.replaceAll("\n", " ").slice(0, 60)}`;
-      });
-      const options = note ? ["Cancel", ...labels] : [...labels];
-      if (offset) options.push("Previous page");
-      if (rows.length > pageSize) options.push("Next page");
-      const selected = await ctx.ui.select(title, options);
-      current();
-      if (!selected || selected === "Cancel" || !options.includes(selected)) throw Error("Cancelled.");
-      if (selected === "Next page") offset += pageSize;
-      else if (selected === "Previous page") offset -= pageSize;
-      else return items[labels.indexOf(selected)];
-    }
-  }
-
   async function action(request: Request, call?: { nonce: string; signal?: AbortSignal; origin?: Origin }) {
-    const { op, name = "", id = "", text = "", page = 1, thread } = request;
+    const { op, name = "", id = "", text = "", thread } = request;
     const box = mailbox();
     if (thread !== undefined && (name || !["ask", "tell", "reply"].includes(String(op)))) throw Error("Use a name or a thread, not both.");
     const batch = call && turns.processing;
     switch (op) {
       case "list":
-        return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No peers yet.";
+        return box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers.";
       case "name": {
         const value = alias(name);
         if (call) {
@@ -200,23 +156,16 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const key = parent ? topic(parent) : thread;
         const to = key ? box.thread(key) : box.lookup(name);
         if (parent && box.get(parent.id).state !== "started") throw Error("Request is no longer active.");
-        const result = box.send(to, op, text, call?.nonce ?? randomUUID(), op === "ask" ? parent?.id : undefined);
-        if (result.created && call?.origin && !(op === "tell" && key))
+        if (!call) throw Error("Missing peer call.");
+        const result = box.send(to, op, text, call.nonce, op === "ask" ? parent?.id : undefined);
+        if (result.created && call.origin && !(op === "tell" && key))
           turns.defer(result.id, call.origin.defer(), call.origin.signal);
-        return (call ? summary(box.get(result.id)) : result.id + " delivered.") + (box.temporary ? " · Unsaved session: replies cannot reach you after exit." : "");
-      }
-      case "inbox":
-      case "sent":
-        return box.list(op, page).map(summary).join("\n") || "No messages on this page.";
-      case "read": {
-        const mail = box.read(id);
-        return [summary(mail), new Date(mail.sent).toISOString(), mail.body,
-          ...(mail.answer ? ["Reply:", mail.answer] : [])].join("\n");
+        return summary(box.get(result.id));
       }
       case "reply": {
         if (name) throw Error("Use a reply id, not a name.");
-        if (call && !batch && !id) throw Error("Use the specific message id.");
-        const mail = batch ? turns.target(id, thread) : id ? box.get(id) : await choose(box, "reply", "Reply to which message?");
+        if (!batch && !id) throw Error("Use the specific message id.");
+        const mail = batch ? turns.target(id, thread) : box.get(id);
         if (thread && thread !== topic(mail)) throw Error("Wrong thread for this reply.");
         box.respond(mail.id, text);
         return "Message answered → " + label(mail.sender, mail.fromName);
@@ -226,33 +175,16 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   }
 
   async function command(args: string) {
-    const [, op = "list", target = "", text = ""] = /^(\S+)?(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(args.trim())!;
-    if (text && !["tell", "ask", "reply"].includes(op)) return copy.help;
-    if (op === "leave" && !target) {
-      const box = mailbox();
+    const input = args.trim();
+    if (!input) return action({ op: "list" });
+    if (input === "leave") {
+      mailbox().leave();
       clearInterval(retry);
-      box.leave();
       refresh();
-      return "Unlisted.";
+      return "Name released and forgotten.";
     }
-    if (op === "reply") {
-      if (/^[a-f0-9]{16}$/.test(target)) return action({ op, id: target, text });
-      if (text && /^[a-f0-9]{8,}$/i.test(target)) throw Error("Use the full 16-character message ID.");
-      return action({ op, text: args.trim().slice(op.length).trimStart() });
-    }
-    if ((op === "ask" || op === "tell") && target === ".") {
-      const root = await choose(mailbox(), "topic", "Continue which conversation?");
-      return action({ op, thread: root.id, text });
-    }
-    if (op === "decline") {
-      const box = mailbox();
-      const item = target ? box.get(target) : await choose(box, "decline", "Which message?");
-      box.respond(item.id);
-      return "Message declined.";
-    }
-    const match = operations.find(key => key === op);
-    if (!match) return copy.help;
-    return action({ op: match, name: target, id: target, text, page: Number(target || 1) });
+    const match = /^name\s+(\S+)$/.exec(input);
+    return match ? action({ op: "name", name: match[1] }) : copy.help;
   }
 
   pi.registerTool({
@@ -265,7 +197,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const rev = revision;
         await origin.authorize(undefined, signal);
         // Quoted context is not the entrance's user input.
-        if (request.op === "read" || request.op === "reply" || ((request.op === "ask" || request.op === "tell") &&
+        if (request.op === "reply" || ((request.op === "ask" || request.op === "tell") &&
           (!request.name || !origin.input.includes(request.name)))) {
           await origin.authorize(JSON.stringify(request), signal);
         }
@@ -282,8 +214,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   // supersedes any pending CLI name, and closing the session cancels the timer.
   function initialize(name?: string) {
     try {
-      const box = mailbox();
-      if (name !== undefined) box.name(name);
+      if (store && name !== undefined) store.name(name);
+      else mailbox(name);
       clearInterval(retry);
       refresh();
     } catch (error) {
@@ -371,7 +303,7 @@ export default function peer(pi: ExtensionAPI) {
   pi.on("agent_settled", ({ aborted }) => active?.settled(aborted));
   pi.on("session_tree", () => active?.settled(true));
   pi.registerCommand("peer", {
-    description: "Message local Pi sessions",
+    description: "List online peers · /peer name <alias> · /peer leave",
     getArgumentCompletions: prefix => active?.complete(prefix) ?? null,
     async handler(args, ctx) {
       if (!active) return ctx.ui.notify("Peer needs a trusted, persistent Pi TUI.", "warning");
