@@ -9,6 +9,7 @@ import { Turns, label, topic, type JobQuery } from "./turns.ts";
 import * as copy from "./copy.ts";
 import { alias, databaseBusy, identity, Mailbox, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
 import { ContactWindow, type Origin } from "./consent.ts";
+import { showPeer } from "./herdr.ts";
 
 const operations = ["list", "name", "tell", "ask", "reply"] as const;
 const parameters = Type.Object({
@@ -53,16 +54,19 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       ctx.sessionManager.getSessionFile() !== file) throw Error("Peer session changed.");
   }
 
+  function display(name?: string) {
+    const next = name && "😎 " + name;
+    if (status === next) return;
+    ctx.ui.setStatus("pi-peer", next);
+    status = next;
+    void showPeer(name);
+  }
+
   function refresh(checkAnswers = false) {
     if (!store || closed) return;
     try {
       current();
-      const name = store.self()?.name;
-      const next = name && "😎 " + name;
-      if (status !== next) {
-        ctx.ui.setStatus("pi-peer", next);
-        status = next;
-      }
+      display(store.self()?.name);
       if (checkAnswers && ctx.model && !running && !prompts && ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.ui.getEditorText())
         turns.poll(pi, ctx, store);
     } catch (error) { disable(error); }
@@ -111,7 +115,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     unsubscribe?.();
     clearInterval(timer);
     clearInterval(retry);
-    if (status) ctx.ui.setStatus("pi-peer", undefined);
+    display();
     revision++;
     // Cleanup writes can fail for the same reason polling failed. Mailbox.close
     // releases its handles in finally; never let that failure escape the timer.
@@ -300,6 +304,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   const flag = reason === "startup" ? pi.getFlag("peer-name") : undefined;
   if (typeof flag === "string") initialize(flag);
   else if (file && (reason === "reload" || existsSync(file)) && existsSync(join(directory, "mail.db"))) initialize();
+  // A fast restart after a crash can reuse a pane before Herdr notices the old Pi exited.
+  if (!status) void showPeer();
 
   return {
     command, complete, close,

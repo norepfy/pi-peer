@@ -33,6 +33,8 @@ pi --name "Build review" --peer-name backend
 
 The alias works before the first prompt and is independent of Pi’s `--name` title. The launch flag is not reapplied on reload or session switch.
 
+In Herdr, the Agents sidebar shows your peer name, for example `pi (neo)`. Renaming or leaving updates the display without changing the tab title or Herdr agent name.
+
 Exiting or crashing frees the name immediately. Only `/reload` in the same live session keeps it. Switching to a different session, forking, or reopening a saved session starts anonymous by default. Pi won’t reclaim the old name even if it’s free, or warn you if it’s taken. Use `/peer name <alias>` or launch with `--peer-name` to claim an available name.
 
 Offline sessions cannot receive new messages. Accepted requests, replies and threads stay with the original session, never the next holder of its name. A session that Pi has not saved cannot be resumed.
