@@ -5,8 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 // Parentheses are outside the alias alphabet, so a contact cannot impersonate this marker.
 export const unnamed = "(unnamed)";
-export type Contact = { owner: string; name: string; revision: string };
-export type Thread = { owner: string; name: string; thread: string };
+type Contact = { owner: string; name: string; revision: string };
 type ChatEvent = { seq: number; id: string; event: "message" | "answered" | "interrupted" };
 export type Mail = {
   thread: string | null;
@@ -104,10 +103,7 @@ export class Mailbox {
         }
         // A live reload keeps even an anonymous session anonymous. Only a
         // fresh open retries the saved name, under the normal claim lock.
-        if (continuing) {
-          this.db.prepare("UPDATE contacts SET revision=? WHERE owner=?").run(randomUUID(), owner);
-          return;
-        }
+        if (continuing) return;
         this.unpublish(); // Discard stale registrations after a crash.
         const preferred = launchName ?? this.db.prepare("SELECT name FROM preferences WHERE owner=?").get(owner)?.name;
         if (preferred === undefined) return;
@@ -256,15 +252,6 @@ export class Mailbox {
       .all() as Contact[]).filter(c => this.held(c.owner)));
   }
 
-  lookup(name: string) {
-    return this.write(() => {
-      const row = this.db.prepare("SELECT * FROM contacts WHERE key=?").get(alias(name).toLowerCase()) as Contact | undefined;
-      if (!row || !this.held(row.owner)) throw Error("Unknown or offline peer.");
-      if (row.owner === this.owner) throw Error("Choose another peer.");
-      return row;
-    });
-  }
-
   private claim(name: string) {
     const key = name.toLowerCase();
     const taken = this.db.prepare("SELECT owner FROM contacts WHERE key=? AND owner<>?").get(key, this.owner);
@@ -293,41 +280,39 @@ export class Mailbox {
     this.write(() => this.forget());
   }
 
-  // A thread routes to the original participant, never to the current holder of an alias.
-  thread(id: string): Thread {
-    const root = this.get(id);
-    if (root.thread) throw Error("Expected the original thread ID.");
-    return root.sender === this.owner
-      ? { thread: id, owner: root.recipient, name: root.toName }
-      : { thread: id, owner: root.sender, name: root.fromName };
-  }
-
-  send(to: Contact | Thread, kind: Mail["kind"], text: string, nonce: string, clarify?: string) {
+  // Resolve a name at delivery, not when the model last listed contacts.
+  // A thread instead addresses the participants of its original message.
+  send(to: { name: string } | { thread: string }, kind: Mail["kind"], text: string, nonce: string, clarify?: string) {
     const body = plain(text);
+    const thread = "thread" in to ? to.thread : null;
+    const key = "name" in to ? alias(to.name).toLowerCase() : null;
     return this.write(() => {
-      const thread = "thread" in to ? to.thread : null;
       const existing = this.db.prepare("SELECT * FROM mail WHERE sender=? AND nonce=?").get(this.owner, nonce) as Mail | undefined;
       if (existing) {
-        if (existing.recipient !== to.owner || existing.body !== body || existing.kind !== kind || existing.thread !== thread) {
-          throw Error("Conflicting peer request ID.");
-        }
+        if (existing.body !== body || existing.kind !== kind || existing.thread !== thread ||
+            (key !== null && existing.toName.toLowerCase() !== key)) throw Error("Conflicting peer request ID.");
         return { id: existing.id, created: false };
       }
-      let fromName: string;
-      if ("thread" in to) {
-        const pinned = this.thread(to.thread);
-        if (pinned.owner !== to.owner || pinned.name !== to.name) throw Error("Thread participant changed.");
-        if (!this.held(to.owner)) throw Error("Original session offline. Nothing sent.");
-        const root = this.get(to.thread);
-        fromName = root.sender === this.owner ? root.fromName : root.toName;
+      let recipient: string, fromName: string, toName: string;
+      if (thread !== null) {
+        const root = this.get(thread);
+        if (root.thread) throw Error("Expected the original thread ID.");
+        const outgoing = root.sender === this.owner;
+        recipient = outgoing ? root.recipient : root.sender;
+        fromName = outgoing ? root.fromName : root.toName;
+        toName = outgoing ? root.toName : root.fromName;
+        if (!this.held(recipient)) throw Error("Original session offline. Nothing sent.");
       } else {
-        if (to.owner === this.owner || !this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=?")
-          .get(to.owner, to.revision) || !this.held(to.owner)) throw Error("Contact changed; check /peer.");
+        const contact = this.db.prepare("SELECT * FROM contacts WHERE key=?").get(key) as Contact | undefined;
+        if (!contact || !this.held(contact.owner)) throw Error("Unknown or offline peer.");
+        if (contact.owner === this.owner) throw Error("Choose another peer.");
+        recipient = contact.owner;
+        toName = contact.name;
         fromName = this.self()?.name ?? unnamed;
       }
       if (clarify) {
         const parent = this.get(clarify);
-        if (kind !== "ask" || parent.recipient !== this.owner || parent.sender !== to.owner ||
+        if (kind !== "ask" || parent.recipient !== this.owner || parent.sender !== recipient ||
           (parent.thread ?? parent.id) !== thread || parent.state !== "started" || parent.parent ||
           this.db.prepare("SELECT 1 FROM mail WHERE parent=?").get(clarify)) {
           throw Error("Can only clarify an active request once.");
@@ -336,7 +321,7 @@ export class Mailbox {
       }
       const id = randomBytes(8).toString("hex");
       this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent,thread,parent)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, to.owner, fromName, to.name, kind, body, Date.now(), thread, clarify ?? null);
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, recipient, fromName, toName, kind, body, Date.now(), thread, clarify ?? null);
       return { id, created: true };
     });
   }

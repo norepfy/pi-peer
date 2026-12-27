@@ -41,7 +41,7 @@ A saved session remembers its last successful name but releases it immediately o
 
 `--peer-name` takes precedence on launch. `/reload` preserves the current name or anonymous state. `/peer leave` releases and forgets the name. New sessions and forks start unnamed.
 
-Offline sessions cannot receive new messages. Accepted requests, replies and threads stay with the original session, never the next holder of its name. A session that Pi has not saved cannot be resumed.
+**A name is an address, not a permanent identity.** You choose which peers to trust. A new message to `neo` goes to whoever uses that name now, without a warning if it changed hands. Existing messages, replies and threads stay with the original session. Offline sessions cannot receive new messages. A session that Pi has not saved cannot be resumed.
 
 ### Send a message
 
@@ -59,17 +59,15 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 
 With `pi-lark` and `pi-peer` installed and updated, the bot admin can DM “Set this session’s peer name to alpha” and confirm the card. Both naming and renaming require approval. The same resume rules apply. Groups and other users cannot use this entrance.
 
-Say who should receive the message and what to send. For example: “Ask the reviewer: has the build passed?” A clear request to one online peer can go through without a card if Pi can relay your exact words. If the recipient or text needs confirmation, review the preview. Discussing a branch name alone is not a request to contact someone.
+**Messages, follow-ups and replies go out without a confirmation card.** For example, “Check the build, then ask neo for a review” can be followed by “Also tell them the tests passed.” Pi can rephrase the task and send multiple messages in one turn. It checks admin access for each action and shows the recipient. To review the wording first, ask Pi for a draft only.
 
-After “Ask neo for an update” is delivered, “Ask them” can follow without another prompt for up to 10 minutes. This is limited to consecutive messages in the same DM to the same live recipient. The bot shows who received the follow-up. Follow-ups do not extend the window. Name the recipient, especially when switching. For quotes, attachments, unclear recipients or a reassigned name, check the recipient, action and message on the card. A one-time approval does not authorize future sends.
-
-`/stop` breaks the sequence. `/new` starts a fresh anonymous session. Reusing a name does not transfer threads or stop tasks running in other sessions.
+`/stop` interrupts the current turn. `/new` starts a fresh anonymous session. Neither stops work already running in other sessions.
 
 Other trusted hosts can implement the same [`pi:session-entry` contract](https://github.com/norepfy/pi-buff/blob/main/README.md#session-entry). Local sessions need no provider.
 
 ### Local reviews
 
-Try `/goal Ask main to review the patch, address the findings and rerun the tests` with `pi-goal`. No `pi-wake` is needed. A review arrives as an ordinary input. The agent can use it to continue the work, but it neither grants permission nor restarts a stopped goal. To prevent reply loops, a turn processing a reply cannot start a new conversation.
+Try “Ask main to review the patch, address the findings and rerun the tests.” No `pi-wake` is needed. A review arrives as ordinary input. The agent can act on it within your existing instructions. To prevent reply loops, a turn processing a reply cannot start a new conversation.
 
 **Esc** doesn't cancel work in the other session. If a reviewer exits before picking up the request or a reply is removed from Pi's queue, check the other session before retrying. Removed replies are not automatically resent. Removing a request that itself needs a reply can block further mail until reload.
 
