@@ -49,6 +49,14 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 - Aborted, incomplete or unaddressed requests are marked `interrupted`, not retried. To finish an interrupted reply, tell Pi which message to answer. Delivery is not completion.
 - No other extension is required. With a compatible entrance such as a pi-lark admin DM, only the matching final reply goes back to that entrance, not local inputs or progress.
 
+### Contacting peers from a Lark or Feishu DM (optional)
+
+With both extensions installed and updated, the bot admin can DM “Set this session’s peer name to alpha” and confirm the card. Both naming and renaming require approval. The alias lasts only while this session is online. Groups and other users cannot use this entrance.
+
+After “Ask neo for an update” is delivered, “Ask them again” can follow without another prompt for up to 10 minutes. This is limited to consecutive messages in the same DM to the same live recipient. The bot shows who received the follow-up. Follow-ups do not extend the window. Name the recipient, especially when switching. For quotes, attachments, unclear recipients or a reassigned name, check the recipient, action and message on the card. A one-time approval does not authorize future sends.
+
+`/stop` breaks the sequence. `/new` starts a fresh anonymous session. Reusing a name does not transfer threads or stop tasks running in other sessions.
+
 ### Waiting for a review (optional)
 
 With an up-to-date `pi-goal` and `pi-peer`, try `/goal Ask main to review the patch, address the findings and rerun the tests`. No `pi-wake` is needed. A local `ask` can be awaited. Progress and questions keep it open; an answer or interruption lets the agent reassess the goal. Neither proves completion or grants permission.

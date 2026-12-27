@@ -7,7 +7,8 @@ import { getAgentDir, type BeforeAgentStartEvent, type ExtensionAPI, type Extens
 import { Type, type Static } from "typebox";
 import { Turns, label, topic, type JobQuery } from "./turns.ts";
 import * as copy from "./copy.ts";
-import { alias, databaseBusy, identity, Mailbox, unnamed, type Contact, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, identity, Mailbox, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
+import { ContactWindow, type Origin } from "./consent.ts";
 
 const operations = ["list", "name", "tell", "ask", "reply"] as const;
 const parameters = Type.Object({
@@ -26,12 +27,6 @@ function summary(m: Mail) {
   return `${m.id} · ${from} → ${to} · ${m.kind} · ${m.state} · thread ${topic(m)}`;
 }
 
-type Origin = {
-  input: string;
-  signal: AbortSignal;
-  authorize(preview?: string, signal?: AbortSignal): Promise<void>;
-  defer(): (text: string, signal: AbortSignal) => Promise<void>;
-};
 type Entrance = { ctx: ExtensionContext; current(): Origin };
 
 function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason?: string) {
@@ -40,6 +35,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   let running = false;
   let revision = 0;
   const turns = new Turns();
+  const conversation = new ContactWindow();
   const manager = ctx.sessionManager;
   const session = manager.getSessionId();
   const file = manager.getSessionFile();
@@ -130,6 +126,15 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
   }
 
+  async function authorize(origin: Origin, signal?: AbortSignal, preview?: string) {
+    const rev = revision;
+    await origin.authorize(preview, signal);
+    current();
+    signal?.throwIfAborted();
+    origin.signal.throwIfAborted();
+    if (rev !== revision) throw Error("Request changed.");
+  }
+
   async function action(request: Request, call?: { nonce: string; signal?: AbortSignal; origin?: Origin }) {
     const { op, name = "", id = "", text = "", thread } = request;
     const box = mailbox();
@@ -145,9 +150,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         if (call) {
           const before = box.self();
           const rev = revision;
-          const preview = `${before?.name ?? unnamed} → ${value}. Local peers can send tasks to this agent with its current tools and permissions.`;
-          if (call.origin) await call.origin.authorize(preview, call.signal);
+          const change = `${before?.name ?? unnamed} → ${value}`;
+          conversation.clear();
+          if (call.origin) await authorize(call.origin, call.signal,
+            `设置当前会话的名称：${change}\n仅本次在线有效。其他本机会话可按此名称发来任务，使用当前会话的工具和权限。`);
           else {
+            const preview = change + ". Local peers can send tasks to this agent with its current tools and permissions.";
             free();
             if (!await ctx.ui.confirm("Publish this peer name?", preview, { signal: call.signal }))
               throw Error("Cancelled.");
@@ -171,9 +179,21 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const to = key ? box.thread(key) : box.lookup(name);
         if (parent && box.get(parent.id).state !== "started") throw Error("Request is no longer active.");
         if (!call) throw Error("Missing peer call.");
-        const result = box.send(to, op, text, call.nonce, op === "ask" ? parent?.id : undefined);
-        if (result.created && call.origin && !(op === "tell" && key))
-          turns.defer(result.id, call.origin.defer(), call.origin.signal);
+        const body = plain(text);
+        const route = call.origin && conversation.route(call.origin, to, box.contacts());
+        if (call.origin && !route) {
+          const action = op === "ask" ? "询问" : key ? "汇报进展给" : "发送消息给";
+          await authorize(call.origin, call.signal,
+            `${action} ${contact(to)}${key ? "（原话题 " + key + "）" : ""}\n\n${body}`);
+        }
+        // Send to the very contact shown above. The mailbox checks its revision
+        // under the write lock; never re-resolve an alias after a card click.
+        const result = box.send(to, op, body, call.nonce, op === "ask" ? parent?.id : undefined);
+        if (result.created && call.origin) {
+          route?.sent(key ?? result.id);
+          if (route?.followUp) call.origin.receipt?.(`已发给 ${contact(to)}`);
+          if (!(op === "tell" && key)) turns.defer(result.id, call.origin.defer(), call.origin.signal);
+        }
         const job = result.created && op === "ask" && !parent && !call.origin ? result.id : undefined;
         return { text: summary(box.get(result.id)), to: contact(to), job };
       }
@@ -182,8 +202,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         if (!replyOnly && !id) throw Error("Use the specific message id.");
         const mail = replyOnly ? turns.target(id, thread) : box.get(id);
         if (thread && thread !== topic(mail)) throw Error("Wrong thread for this reply.");
-        box.respond(mail.id, text);
         const to = label(mail.sender, mail.fromName);
+        if (call?.origin) {
+          conversation.clear();
+          await authorize(call.origin, call.signal, `回复 ${to}（消息 ${mail.id}）\n\n${plain(text, 64_000)}`);
+        }
+        box.respond(mail.id, text);
         return { text: "Message answered → " + to, to };
       }
       default: throw Error("Unknown peer operation.");
@@ -236,21 +260,17 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       current();
       const nonce = JSON.stringify([ctx.sessionManager.getLeafId(), callId]);
       const origin = local || turns.processing ? undefined : entry?.current();
-      if (origin) {
-        const rev = revision;
-        await origin.authorize(undefined, signal);
-        // Quoted context is not the entrance's user input.
-        if (request.op === "reply" || ((request.op === "ask" || request.op === "tell") &&
-          (!request.name || !origin.input.includes(request.name)))) {
-          await origin.authorize(JSON.stringify(request), signal);
-        }
-        origin.signal.throwIfAborted();
-        if (rev !== revision) throw Error("Request changed.");
+      try {
+        if (origin) await authorize(origin, signal);
+        signal?.throwIfAborted();
+        const { text, to, job } = await action(request, { nonce, signal, origin });
+        turns.launch(callId, job);
+        return { content: [{ type: "text", text }], details: { to } };
+      } catch (error) {
+        // Never silently fall back to the last contact after a failed lookup.
+        if (origin) conversation.clear();
+        throw error;
       }
-      signal?.throwIfAborted();
-      const { text, to, job } = await action(request, { nonce, signal, origin });
-      turns.launch(callId, job);
-      return { content: [{ type: "text", text }], details: { to } };
     },
   });
 
@@ -289,6 +309,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       if (closed || next.sessionManager !== manager || manager.getSessionId() !== session ||
         manager.getSessionFile() !== file) return false;
       ctx = next;
+      conversation.clear();
       revision++;
       if (status) ctx.ui.setStatus("pi-peer", status);
       return true;
@@ -304,6 +325,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       if (message.role === "assistant") initialUser = false;
       if (message.role === "user" || (message.role === "custom" && !initialUser)) {
         local = message.role === "user";
+        if (local) conversation.clear();
         revision++;
       }
       if (store && !closed) turns.start(message, store, ctx);
@@ -316,6 +338,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
           pi.events.emit("pi:background-job-unconfirmed", { sessionId: session, source: "pi-peer", id });
       }
       local = initialUser = running = false;
+      if (aborted || from === "tree") conversation.clear();
       revision++;
       if (store && !closed) {
         try { current(); turns.settle(store, ctx, aborted); }
