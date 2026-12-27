@@ -3,9 +3,9 @@ import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { Turns, label, topic } from "./turns.ts";
+import { Turns, label, topic, type JobQuery } from "./turns.ts";
 import * as copy from "./copy.ts";
 import { alias, databaseBusy, identity, Mailbox, unnamed, type Contact, type Mail } from "./mailbox.ts";
 
@@ -40,10 +40,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   let running = false;
   let revision = 0;
   const turns = new Turns();
-  const session = ctx.sessionManager.getSessionId();
-  const file = ctx.sessionManager.getSessionFile();
+  const manager = ctx.sessionManager;
+  const session = manager.getSessionId();
+  const file = manager.getSessionFile();
   const directory = join(getAgentDir(), "pi-peer");
   let store: Mailbox | undefined;
+  let unsubscribe: (() => void) | undefined;
   let timer: NodeJS.Timeout | undefined;
   let retry: NodeJS.Timeout | undefined;
   let status: string | undefined;
@@ -93,7 +95,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     current();
     if (!file) throw Error("Use a persistent Pi session.");
     if (!store) {
-      store = new Mailbox(directory, owner(), launchName);
+      store = new Mailbox(directory, owner(), launchName, manager);
+      unsubscribe = pi.events.on("pi:background-jobs", data => {
+        const query = data as JobQuery;
+        if (closed || query.sessionId !== session) return;
+        current();
+        turns.jobs(query);
+      });
       if (store.notice) ctx.ui.notify(store.notice, "warning");
       timer = setInterval(() => refresh(true), 1000);
       timer.unref();
@@ -104,14 +112,17 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   function close(reloading = false) {
     if (closed) return;
     closed = true;
+    unsubscribe?.();
     clearInterval(timer);
     clearInterval(retry);
     if (status) ctx.ui.setStatus("pi-peer", undefined);
     revision++;
     // Cleanup writes can fail for the same reason polling failed. Mailbox.close
     // releases its handles in finally; never let that failure escape the timer.
-    try { store?.close(reloading); }
-    catch { ctx.ui.notify("Peer storage unavailable during cleanup.", "warning"); }
+    try {
+      if (store) store.close(reloading ? manager : undefined);
+      else if (!reloading) Mailbox.cancelReload(manager);
+    } catch { ctx.ui.notify("Peer storage unavailable during cleanup.", "warning"); }
   }
 
   function free() {
@@ -123,7 +134,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     const { op, name = "", id = "", text = "", thread } = request;
     const box = mailbox();
     if (thread !== undefined && (name || !["ask", "tell", "reply"].includes(String(op)))) throw Error("Use a name or a thread, not both.");
-    const batch = call && turns.processing;
+    const replyOnly = call && turns.replyOnly;
+    if (replyOnly && call.origin && (op === "ask" || op === "tell" || op === "reply"))
+      throw Error("Wait for the peer turn to finish before sending from another entrance.");
     switch (op) {
       case "list":
         return { text: box.contacts().map(c => contact(c) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers." };
@@ -152,7 +165,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       case "tell": {
         // Only a live request can start a clarification. No autonomous
         // forwarding, new conversations or replies to final answers.
-        const parent = batch ? turns.target(id, thread) : undefined;
+        const parent = replyOnly ? turns.target(id, thread) : undefined;
         if (parent && (name || (!id && !thread))) throw Error("Continue this request with its thread or replyTo id.");
         const key = parent ? topic(parent) : thread;
         const to = key ? box.thread(key) : box.lookup(name);
@@ -161,12 +174,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         const result = box.send(to, op, text, call.nonce, op === "ask" ? parent?.id : undefined);
         if (result.created && call.origin && !(op === "tell" && key))
           turns.defer(result.id, call.origin.defer(), call.origin.signal);
-        return { text: summary(box.get(result.id)), to: contact(to) };
+        const job = result.created && op === "ask" && !parent && !call.origin ? result.id : undefined;
+        return { text: summary(box.get(result.id)), to: contact(to), job };
       }
       case "reply": {
         if (name) throw Error("Use a reply id, not a name.");
-        if (!batch && !id) throw Error("Use the specific message id.");
-        const mail = batch ? turns.target(id, thread) : box.get(id);
+        if (!replyOnly && !id) throw Error("Use the specific message id.");
+        const mail = replyOnly ? turns.target(id, thread) : box.get(id);
         if (thread && thread !== topic(mail)) throw Error("Wrong thread for this reply.");
         box.respond(mail.id, text);
         const to = label(mail.sender, mail.fromName);
@@ -176,14 +190,25 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     }
   }
 
+  function leave() {
+    clearInterval(retry);
+    if (!store && retry) {
+      // Startup was blocked. Retry anonymously, without the flag or a handoff.
+      retry = undefined;
+      Mailbox.cancelReload(manager);
+      initialize();
+    } else {
+      mailbox().leave();
+      refresh();
+    }
+  }
+
   async function command(args: string) {
     const input = args.trim();
     if (!input) return (await action({ op: "list" })).text;
     if (input === "leave") {
-      mailbox().leave();
-      clearInterval(retry);
-      refresh();
-      return "Name released and forgotten.";
+      leave();
+      return "Name released.";
     }
     const match = /^name\s+(\S+)$/.exec(input);
     return match ? (await action({ op: "name", name: match[1] })).text : copy.help;
@@ -223,7 +248,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         if (rev !== revision) throw Error("Request changed.");
       }
       signal?.throwIfAborted();
-      const { text, to } = await action(request, { nonce, signal, origin });
+      const { text, to, job } = await action(request, { nonce, signal, origin });
+      turns.launch(callId, job);
       return { content: [{ type: "text", text }], details: { to } };
     },
   });
@@ -257,7 +283,20 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
 
   return {
     command, complete, close,
-    before(user: boolean) { initialUser = user; },
+    // bindExtensions can re-emit session_start between sendMessage and
+    // consumption. Keep only this exact live local session's delivery.
+    rebind(next: ExtensionContext) {
+      if (closed || next.sessionManager !== manager || manager.getSessionId() !== session ||
+        manager.getSessionFile() !== file) return false;
+      ctx = next;
+      revision++;
+      if (status) ctx.ui.setStatus("pi-peer", status);
+      return true;
+    },
+    before(event: BeforeAgentStartEvent) {
+      initialUser = event.messageType === "user";
+      turns.before(event.messageType === "custom" ? event.message : undefined);
+    },
     running() { running = true; },
     message(message: Parameters<Turns["start"]>[0]) {
       // Context appended to the initial prompt is not a new entrance.
@@ -270,7 +309,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       if (store && !closed) turns.start(message, store, ctx);
     },
     end(message: Parameters<Turns["end"]>[0]) { turns.end(message); },
-    settled(aborted: boolean) {
+    settled(aborted: boolean, from: "agent" | "tree") {
+      // Polling never runs between agent_start and agent_settled.
+      if (from === "agent" && running) {
+        for (const id of turns.releaseNotice())
+          pi.events.emit("pi:background-job-unconfirmed", { sessionId: session, source: "pi-peer", id });
+      }
       local = initialUser = running = false;
       revision++;
       if (store && !closed) {
@@ -288,9 +332,11 @@ export default function peer(pi: ExtensionAPI) {
 
   let active: ReturnType<typeof start> | undefined;
   function activate(ctx: ExtensionContext, entry?: Entrance, reason?: string) {
+    const enabled = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile();
+    if (enabled && reason === "startup" && active?.rebind(ctx)) return;
     active?.close();
-    active = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile()
-      ? start(pi, ctx, entry, reason) : undefined;
+    if (!enabled || (!entry && reason !== "reload")) Mailbox.cancelReload(ctx.sessionManager);
+    active = enabled ? start(pi, ctx, entry, reason) : undefined;
   }
   const managed = process.env.PI_SESSION_ENTRY === "managed";
   // A background worker without an entrance must never fall back to
@@ -314,12 +360,12 @@ export default function peer(pi: ExtensionAPI) {
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
   pi.registerMessageRenderer("peer", copy.incoming);
-  pi.on("before_agent_start", event => { active?.before(event.messageType === "user"); });
+  pi.on("before_agent_start", event => { active?.before(event); });
   pi.on("agent_start", () => active?.running());
   pi.on("message_start", ({ message }) => active?.message(message));
   pi.on("message_end", ({ message }) => active?.end(message));
-  pi.on("agent_settled", ({ aborted }) => active?.settled(aborted));
-  pi.on("session_tree", () => active?.settled(true));
+  pi.on("agent_settled", ({ aborted }) => active?.settled(aborted, "agent"));
+  pi.on("session_tree", () => active?.settled(true, "tree"));
   pi.registerCommand("peer", {
     description: "List online peers · /peer name <alias> · /peer leave",
     getArgumentCompletions: prefix => active?.complete(prefix) ?? null,

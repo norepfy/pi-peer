@@ -10,7 +10,7 @@ export const toolDescription =
 
 export const commands = [
   { value: "name ", label: "name <alias>", description: "Set or rename this session's alias" },
-  { value: "leave", label: "leave", description: "Release and forget this alias" },
+  { value: "leave", label: "leave", description: "Release this alias and stay anonymous" },
 ];
 
 export const help = [

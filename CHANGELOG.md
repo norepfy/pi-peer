@@ -1,5 +1,10 @@
 # pi-peer
 
+## [0.7.0]
+
+- Resuming a saved session no longer reclaims its alias, even if the name is free. Only a live `/reload` keeps the name. Replies still belong to the original session, not a new holder of the alias.
+- A goal can wait for a peer review. The final reply or interruption reopens the goal; progress updates and unrelated requests do not.
+
 ## [0.6.0]
 
 - Use `/peer` to list online peers, `/peer name <alias>` to set a name and `/peer leave` to forget it. Send messages and follow up in natural language instead of using mailbox commands.

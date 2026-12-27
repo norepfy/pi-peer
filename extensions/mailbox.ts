@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 export const unnamed = "(unnamed)";
 export type Contact = { owner: string; name: string; revision: string };
 export type Thread = { owner: string; name: string; thread: string };
-type ChatEvent = { id: string; event: "message" | "answered" | "interrupted" };
+type ChatEvent = { seq: number; id: string; event: "message" | "answered" | "interrupted" };
 export type Mail = {
   thread: string | null;
   id: string; sender: string; recipient: string; fromName: string; toName: string;
@@ -67,6 +67,12 @@ function acquire(dir: string, owner: string, exclusive = false) {
   }
 }
 
+// Only the same live Pi session can consume a reload handoff. Module state
+// alone does not survive /reload, and a saved session ID is not proof of life.
+const marker = Symbol.for("pi-peer.reload");
+type Bridge = { dir: string; owner: string; release(): void };
+const reloads = (process as NodeJS.Process & { [marker]?: WeakMap<object, Bridge> })[marker] ??= new WeakMap<object, Bridge>();
+
 export class Mailbox {
   readonly owner: string;
   readonly notice?: string;
@@ -74,30 +80,30 @@ export class Mailbox {
   private db: DatabaseSync;
   private lock?: DatabaseSync;
 
-  constructor(dir: string, owner: string, launchName?: string) {
+  constructor(dir: string, owner: string, launchName?: string, manager?: object) {
     this.owner = owner;
     this.dir = dir;
     mkdirSync(dir, { mode: 0o700, recursive: true });
     this.db = open(dir, "mail.db");
     try {
       this.db.exec("PRAGMA busy_timeout = 50");
+      const bridge = manager && reloads.get(manager);
+      const continuing = bridge?.dir === dir && bridge.owner === owner;
+      if (bridge && !continuing) bridge.release();
       this.notice = this.write(() => {
-        this.lock = acquire(dir, owner);
+        if (continuing || !this.held(owner, true)) this.lock = acquire(dir, owner);
         if (!this.lock) throw Error("This peer session is already open.");
         this.init();
         this.interrupt();
-        // Publish only the requested alias, not the old one first.
-        let warning: string | undefined;
-        if (launchName !== undefined) {
-          let name: string | undefined;
-          try { name = alias(launchName); } catch (error) { warning = String(error); }
-          if (name && this.claim(name)) return;
-          warning ??= "Peer name already taken.";
-        }
-        const pref = this.db.prepare("SELECT name FROM contacts WHERE owner=?").get(owner);
-        if (pref && !this.claim(String(pref.name))) return pref.name + " already taken; continuing unnamed.";
-        return warning;
+        // Clear crash residue before the owner lock can make it appear online.
+        if (continuing) this.db.prepare("UPDATE contacts SET revision=? WHERE owner=?").run(randomUUID(), owner);
+        else this.leave();
+        if (launchName === undefined) return;
+        let name: string;
+        try { name = alias(launchName); } catch (error) { return String(error); }
+        if (!this.claim(name)) return "Peer name already taken.";
       });
+      if (continuing) bridge.release();
     } catch (error) {
       this.db.close();
       this.lock?.close();
@@ -105,10 +111,9 @@ export class Mailbox {
     }
   }
 
-  // name is a preference. Only a non-null key claims it.
   private init() {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS contacts(owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE, revision TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS contacts(owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, revision TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail(
         seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
         sender TEXT NOT NULL, recipient TEXT NOT NULL, fromName TEXT NOT NULL, toName TEXT NOT NULL,
@@ -131,16 +136,25 @@ export class Mailbox {
     `);
   }
 
-  // Claim the entire incoming batch before handing anything to Pi. A crash
-  // after this transaction leaves an interrupted request, not a second run.
-  take(): Delivery[] {
+  // Claim one FIFO batch before handing anything to Pi. A crash after
+  // this transaction leaves an interrupted request, not a second run.
+  take(tracked?: ReadonlySet<string>): Delivery[] {
     if (!this.db.prepare("SELECT 1 FROM chat_events WHERE owner=? LIMIT 1").get(this.owner)) return [];
     return this.write(() => {
-      const pending = this.db.prepare(`SELECT id,event FROM chat_events WHERE owner=? ORDER BY seq`)
-        .all(this.owner) as ChatEvent[];
-      this.db.prepare("DELETE FROM chat_events WHERE owner=?").run(this.owner);
+      const pending = this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq")
+        .iterate(this.owner);
       const batch: Delivery[] = [];
-      for (const { id, event } of pending) {
+      let firstMatched: boolean | undefined;
+      let lastSeq: number | undefined;
+      for (const row of pending) {
+        const { seq, id, event } = row as ChatEvent;
+        if (tracked) {
+          const matched = (event === "answered" || event === "interrupted") && tracked.has(id);
+          firstMatched ??= matched;
+          if (matched !== firstMatched) break;
+        }
+        // A stale interruption still advances the prefix, even if it yields no delivery.
+        lastSeq = seq;
         const mail = this.get(id);
         if (event === "message") {
           if (mail.recipient !== this.owner || mail.state !== "delivered") continue;
@@ -158,25 +172,41 @@ export class Mailbox {
           }
         }
       }
+      if (lastSeq !== undefined) {
+        this.db.prepare("DELETE FROM chat_events WHERE owner=? AND seq<=?").run(this.owner, lastSeq);
+      }
       return batch;
     });
   }
 
-  close(reloading = false) {
+  static cancelReload(manager: object) {
+    reloads.get(manager)?.release();
+  }
+
+  close(reload?: object) {
     if (!this.db.isOpen) return;
     try {
-      if (reloading) {
+      if (reload) {
         // Bridge the reload with a shared read lock. It blocks a rival's
         // EXCLUSIVE claim, not the owner's IMMEDIATE reopen or online probes.
         // Independent of mail.db contention; a crash drops it immediately.
         const bridge = open(this.dir, digest(this.owner) + ".lock");
         bridge.exec("BEGIN; SELECT 1 FROM sqlite_schema");
         // Bound the handoff if the extension was removed instead of reloaded.
-        setTimeout(() => bridge.close(), 30_000).unref();
+        const release = () => {
+          clearTimeout(timer);
+          reloads.delete(reload);
+          bridge.close();
+        };
+        const timer = setTimeout(release, 30_000).unref();
+        reloads.set(reload, { dir: this.dir, owner: this.owner, release });
       } else this.write(() => {
         this.interrupt();
-        this.db.prepare("UPDATE contacts SET key=NULL WHERE owner=?").run(this.owner);
+        this.leave();
       });
+    } catch (error) {
+      // A busy close is equivalent to a crash. The owner lock still drops.
+      if (!databaseBusy(error)) throw error;
     } finally {
       this.lock?.close();
       this.db.close();
@@ -196,7 +226,7 @@ export class Mailbox {
   }
 
   private held(owner: string, includeReload = false) {
-    if (owner === this.owner) return true;
+    if (this.lock && owner === this.owner) return true;
     const probe = acquire(this.dir, owner, includeReload);
     if (!probe) return true;
     probe.close();
@@ -204,11 +234,11 @@ export class Mailbox {
   }
 
   self() {
-    return this.db.prepare("SELECT * FROM contacts WHERE owner=? AND key IS NOT NULL").get(this.owner) as Contact | undefined;
+    return this.db.prepare("SELECT * FROM contacts WHERE owner=?").get(this.owner) as Contact | undefined;
   }
 
   contacts() {
-    return this.write(() => (this.db.prepare("SELECT * FROM contacts WHERE key IS NOT NULL ORDER BY key")
+    return this.write(() => (this.db.prepare("SELECT * FROM contacts ORDER BY key")
       .all() as Contact[]).filter(c => this.held(c.owner)));
   }
 
@@ -224,10 +254,7 @@ export class Mailbox {
   private claim(name: string) {
     const key = name.toLowerCase();
     const taken = this.db.prepare("SELECT owner FROM contacts WHERE key=? AND owner<>?").get(key, this.owner);
-    if (taken) {
-      if (this.held(String(taken.owner), true)) return false;
-      this.db.prepare("UPDATE contacts SET key=NULL WHERE owner=?").run(taken.owner);
-    }
+    if (taken && this.held(String(taken.owner), true)) return false;
     this.db.prepare("INSERT OR REPLACE INTO contacts(owner,name,key,revision) VALUES(?,?,?,?)")
       .run(this.owner, name, key, randomUUID());
     return true;
@@ -269,7 +296,7 @@ export class Mailbox {
         const root = this.get(to.thread);
         fromName = root.sender === this.owner ? root.fromName : root.toName;
       } else {
-        if (to.owner === this.owner || !this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=? AND key IS NOT NULL")
+        if (to.owner === this.owner || !this.db.prepare("SELECT 1 FROM contacts WHERE owner=? AND revision=?")
           .get(to.owner, to.revision) || !this.held(to.owner)) throw Error("Contact changed; check /peer.");
         fromName = this.self()?.name ?? unnamed;
       }
