@@ -82,7 +82,8 @@ export class Mailbox {
   private db: DatabaseSync;
   private lock?: DatabaseSync;
 
-  constructor(dir: string, owner: string, launchName?: string, manager?: object) {
+  // Omitted restores the preference. Explicit null forgets it without publishing first.
+  constructor(dir: string, owner: string, launchName?: string | null, manager?: object) {
     this.owner = owner;
     this.dir = dir;
     mkdirSync(dir, { mode: 0o700, recursive: true });
@@ -97,13 +98,22 @@ export class Mailbox {
         if (!this.lock) throw Error("This peer session is already open.");
         this.init();
         this.interrupt();
-        // Clear crash residue before the owner lock can make it appear online.
-        if (continuing) this.db.prepare("UPDATE contacts SET revision=? WHERE owner=?").run(randomUUID(), owner);
-        else this.leave();
-        if (launchName === undefined) return;
+        if (launchName === null) {
+          this.forget();
+          return;
+        }
+        // A live reload keeps even an anonymous session anonymous. Only a
+        // fresh open retries the saved name, under the normal claim lock.
+        if (continuing) {
+          this.db.prepare("UPDATE contacts SET revision=? WHERE owner=?").run(randomUUID(), owner);
+          return;
+        }
+        this.unpublish(); // Discard stale registrations after a crash.
+        const preferred = launchName ?? this.db.prepare("SELECT name FROM preferences WHERE owner=?").get(owner)?.name;
+        if (preferred === undefined) return;
         let name: string;
-        try { name = alias(launchName); } catch (error) { return String(error); }
-        if (!this.claim(name)) return nameTaken(name);
+        try { name = alias(String(preferred)); } catch (error) { return String(error); }
+        if (!this.claim(name)) return `“${name}” is already taken; continuing unnamed.`;
       });
       if (continuing) bridge.release();
     } catch (error) {
@@ -115,6 +125,7 @@ export class Mailbox {
 
   private init() {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS preferences(owner TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS contacts(owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, revision TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail(
         seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
@@ -140,27 +151,28 @@ export class Mailbox {
 
   // Claim one FIFO batch before handing anything to Pi. A crash after
   // this transaction leaves an interrupted request, not a second run.
-  take(tracked?: ReadonlySet<string>): Delivery[] {
+  take(): Delivery[] {
     if (!this.db.prepare("SELECT 1 FROM chat_events WHERE owner=? LIMIT 1").get(this.owner)) return [];
     return this.write(() => {
       const pending = this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq")
         .iterate(this.owner);
       const batch: Delivery[] = [];
-      let firstMatched: boolean | undefined;
+      let incoming: boolean | undefined;
       let lastSeq: number | undefined;
       for (const row of pending) {
         const { seq, id, event } = row as ChatEvent;
-        if (tracked) {
-          const matched = (event === "answered" || event === "interrupted") && tracked.has(id);
-          firstMatched ??= matched;
-          if (matched !== firstMatched) break;
+        const mail = this.get(id);
+        const progress = event === "message" && mail.thread && mail.kind === "tell";
+        // A public reply must never include a private result. Progress has no reply route.
+        if (!progress) {
+          const reply = event === "message" || (event === "answered" && !!mail.parent);
+          incoming ??= reply;
+          if (incoming !== reply) break;
         }
         // A stale interruption still advances the prefix, even if it yields no delivery.
         lastSeq = seq;
-        const mail = this.get(id);
         if (event === "message") {
           if (mail.recipient !== this.owner || mail.state !== "delivered") continue;
-          const progress = mail.thread && mail.kind === "tell";
           this.db.prepare("UPDATE mail SET state=? WHERE id=?").run(progress ? "seen" : "started", id);
           batch.push({ mail, event, target: progress ? undefined : mail, clarification: !!mail.parent });
         } else if (mail.sender === this.owner && event === mail.state) {
@@ -204,7 +216,7 @@ export class Mailbox {
         reloads.set(reload, { dir: this.dir, owner: this.owner, release });
       } else this.write(() => {
         this.interrupt();
-        this.leave();
+        this.unpublish();
       });
     } catch (error) {
       // A busy close is equivalent to a crash. The owner lock still drops.
@@ -259,6 +271,7 @@ export class Mailbox {
     if (taken && this.held(String(taken.owner), true)) return false;
     this.db.prepare("INSERT OR REPLACE INTO contacts(owner,name,key,revision) VALUES(?,?,?,?)")
       .run(this.owner, name, key, randomUUID());
+    this.db.prepare("INSERT OR REPLACE INTO preferences(owner,name) VALUES(?,?)").run(this.owner, name);
     return true;
   }
 
@@ -267,8 +280,17 @@ export class Mailbox {
     if (!this.write(() => this.claim(name))) throw Error(nameTaken(name));
   }
 
-  leave() {
+  private unpublish() {
     this.db.prepare("DELETE FROM contacts WHERE owner=?").run(this.owner);
+  }
+
+  private forget() {
+    this.unpublish();
+    this.db.prepare("DELETE FROM preferences WHERE owner=?").run(this.owner);
+  }
+
+  leave() {
+    this.write(() => this.forget());
   }
 
   // A thread routes to the original participant, never to the current holder of an alias.

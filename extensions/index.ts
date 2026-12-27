@@ -5,21 +5,25 @@ import { Text } from "@earendil-works/pi-tui";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { getAgentDir, type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { Turns, label, topic, type JobQuery } from "./turns.ts";
+import { Turns, label, topic } from "./turns.ts";
 import * as copy from "./copy.ts";
 import { alias, databaseBusy, identity, Mailbox, plain, unnamed, type Contact, type Mail } from "./mailbox.ts";
 import { ContactWindow, type Origin } from "./consent.ts";
 import { showPeer } from "./herdr.ts";
 
 const operations = ["list", "name", "tell", "ask", "reply"] as const;
-const parameters = Type.Object({
+const fields = {
   op: StringEnum(operations),
   name: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
   id: Type.Optional(Type.String()),
   thread: Type.Optional(Type.String({ pattern: "^[a-f0-9]{16}$", description: "Existing thread ID only, instead of name" })),
-});
-type Request = Static<typeof parameters>;
+};
+const parameters = Type.Object(fields);
+const dmParameters = Type.Object({ ...fields, dm: Type.Optional(Type.String({
+  description: "Only for an explicit request to contact a peer now in this DM: quote the opening instruction through the addressee (name or reference to the last peer), excluding the task in text. Omit if uncertain or preview needed.",
+})) });
+type Request = Static<typeof dmParameters>;
 
 const contact = (c: Pick<Contact, "owner" | "name">) => label(c.owner, c.name);
 function summary(m: Mail) {
@@ -29,6 +33,7 @@ function summary(m: Mail) {
 }
 
 type Entrance = { ctx: ExtensionContext; current(): Origin };
+const released = "Name released and forgotten.";
 
 function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason?: string) {
   let local = false;
@@ -40,9 +45,10 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   const manager = ctx.sessionManager;
   const session = manager.getSessionId();
   const file = manager.getSessionFile();
+  const flag = !entry && reason === "startup" ? pi.getFlag("peer-name") : undefined;
+  let launchName: string | null | undefined = typeof flag === "string" ? flag : undefined;
   const directory = join(getAgentDir(), "pi-peer");
   let store: Mailbox | undefined;
-  let unsubscribe: (() => void) | undefined;
   let timer: NodeJS.Timeout | undefined;
   let retry: NodeJS.Timeout | undefined;
   let status: string | undefined;
@@ -91,18 +97,13 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     return copy.commands.filter(c => c.value.startsWith(input) && c.value !== input);
   }
 
-  function mailbox(launchName?: string) {
+  function mailbox() {
     current();
     if (!file) throw Error("Use a persistent Pi session.");
     if (!store) {
       store = new Mailbox(directory, owner(), launchName, manager);
-      unsubscribe = pi.events.on("pi:background-jobs", data => {
-        const query = data as JobQuery;
-        if (closed || query.sessionId !== session) return;
-        current();
-        turns.jobs(query);
-      });
       if (store.notice) ctx.ui.notify(store.notice, "warning");
+      if (launchName === null) ctx.ui.notify(released, "info");
       timer = setInterval(() => refresh(true), 1000);
       timer.unref();
     }
@@ -112,7 +113,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
   function close(reloading = false) {
     if (closed) return;
     closed = true;
-    unsubscribe?.();
     clearInterval(timer);
     clearInterval(retry);
     display();
@@ -157,9 +157,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
           const change = `${before?.name ?? unnamed} → ${value}`;
           conversation.clear();
           if (call.origin) await authorize(call.origin, call.signal,
-            `设置当前会话的名称：${change}\n仅本次在线有效。其他本机会话可按此名称发来任务，使用当前会话的工具和权限。`);
+            `设置当前会话的名称：${change}\n恢复此会话时，若名字空闲会自动取回。其他本机会话可按此名称发来任务，使用当前会话的工具和权限。`);
           else {
-            const preview = change + ". Local peers can send tasks to this agent with its current tools and permissions.";
+            const preview = change + ". On resume, this session reclaims the name if available. Local peers can send tasks to this agent with its current tools and permissions.";
             free();
             if (!await ctx.ui.confirm("Publish this peer name?", preview, { signal: call.signal }))
               throw Error("Cancelled.");
@@ -168,7 +168,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
           call.signal?.throwIfAborted();
           if (revision !== rev || box.self()?.revision !== before?.revision) throw Error("Session changed.");
         }
-        clearInterval(retry);
         box.name(value);
         refresh();
         return { text: `Your peer name is now ${value}.` };
@@ -184,7 +183,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         if (parent && box.get(parent.id).state !== "started") throw Error("Request is no longer active.");
         if (!call) throw Error("Missing peer call.");
         const body = plain(text);
-        const route = call.origin && conversation.route(call.origin, to, box.contacts());
+        const route = call.origin && conversation.route(call.origin, to, box.contacts(), body, request.dm);
         if (call.origin && !route) {
           const action = op === "ask" ? "询问" : key ? "汇报进展给" : "发送消息给";
           await authorize(call.origin, call.signal,
@@ -198,8 +197,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
           if (route?.followUp) call.origin.receipt?.(`已发给 ${contact(to)}`);
           if (!(op === "tell" && key)) turns.defer(result.id, call.origin.defer(), call.origin.signal);
         }
-        const job = result.created && op === "ask" && !parent && !call.origin ? result.id : undefined;
-        return { text: summary(box.get(result.id)), to: contact(to), job };
+        return { text: summary(box.get(result.id)), to: contact(to) };
       }
       case "reply": {
         if (name) throw Error("Use a reply id, not a name.");
@@ -218,32 +216,33 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     }
   }
 
-  function leave() {
-    clearInterval(retry);
-    if (!store && retry) {
-      // Startup was blocked. Retry anonymously, without the flag or a handoff.
-      retry = undefined;
-      Mailbox.cancelReload(manager);
-      initialize();
-    } else {
-      mailbox().leave();
-      refresh();
-    }
-  }
-
   async function command(args: string) {
     const input = args.trim();
     if (!input) return (await action({ op: "list" })).text;
     if (input === "leave") {
-      leave();
-      return "Name released.";
+      current();
+      if (!store) {
+        // Supersede both the launch flag and any pending reload reservation.
+        launchName = null;
+        Mailbox.cancelReload(manager);
+        clearInterval(retry);
+        retry = undefined;
+        initialize();
+        return;
+      }
+      store.leave();
+      refresh();
+      return released;
     }
     const match = /^name\s+(\S+)$/.exec(input);
     return match ? (await action({ op: "name", name: match[1] })).text : copy.help;
   }
 
-  pi.registerTool<typeof parameters, { to?: string }, { header?: Text }>({
-    name: "peer", label: "Peer", executionMode: "sequential", description: copy.toolDescription, parameters,
+  pi.registerTool<typeof parameters | typeof dmParameters, { to?: string }, { header?: Text }>({
+    name: "peer", label: "Peer", executionMode: "sequential", parameters: entry ? dmParameters : parameters,
+    description: copy.toolDescription + (entry
+      ? " In a DM, contact a peer only if the user clearly wants to message that person now. Distinguish a person from a same-named object; if ambiguous, clarify instead. Relay the user's task verbatim."
+      : ""),
     renderShell: "self",
     renderCall(args, theme, { expanded, outputPad, state }) {
       // Keep the call visible until a result actually replaces its heading.
@@ -267,8 +266,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
       try {
         if (origin) await authorize(origin, signal);
         signal?.throwIfAborted();
-        const { text, to, job } = await action(request, { nonce, signal, origin });
-        turns.launch(callId, job);
+        const { text, to } = await action(request, { nonce, signal, origin });
         return { content: [{ type: "text", text }], details: { to } };
       } catch (error) {
         // Never silently fall back to the last contact after a failed lookup.
@@ -278,43 +276,44 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     },
   });
 
-  // Only retry startup, never messages or model calls. An explicit rename/leave
-  // supersedes any pending CLI name, and closing the session cancels the timer.
-  function initialize(name?: string) {
+  // Retry only the open. If a command gets there first, it uses the same
+  // launch name and a retry must not rename the live session.
+  function initialize() {
     try {
-      if (store && name !== undefined) store.name(name);
-      else mailbox(name);
+      mailbox();
       clearInterval(retry);
       refresh();
     } catch (error) {
       if (databaseBusy(error)) {
         if (!retry) {
-          ctx.ui.notify("Peer database busy; retrying startup.", "warning");
-          retry = setInterval(() => initialize(name), 1000);
+          ctx.ui.notify(launchName === null
+            ? "Peer database busy. Keep this session open until the name is forgotten."
+            : "Peer database busy; retrying startup.", "warning");
+          retry = setInterval(initialize, 1000);
           retry.unref();
         }
         return;
       }
       clearInterval(retry);
-      ctx.ui.notify((name === undefined ? "" : "--peer-name: ") + String(error), "error");
+      ctx.ui.notify((typeof launchName === "string" ? "--peer-name: " : "") + String(error), "error");
       refresh();
     }
   }
 
-  const flag = reason === "startup" ? pi.getFlag("peer-name") : undefined;
-  if (typeof flag === "string") initialize(flag);
-  else if (file && (reason === "reload" || existsSync(file)) && existsSync(join(directory, "mail.db"))) initialize();
+  if (launchName !== undefined || (file && (reason === "reload" || existsSync(file)) && existsSync(join(directory, "mail.db"))))
+    initialize();
   // A fast restart after a crash can reuse a pane before Herdr notices the old Pi exited.
   if (!status) void showPeer();
 
   return {
     command, complete, close,
     // bindExtensions can re-emit session_start between sendMessage and
-    // consumption. Keep only this exact live local session's delivery.
-    rebind(next: ExtensionContext) {
+    // consumption. Preserve deliveries only for this exact live session.
+    rebind(next: ExtensionContext, entrance?: Entrance) {
       if (closed || next.sessionManager !== manager || manager.getSessionId() !== session ||
         manager.getSessionFile() !== file) return false;
       ctx = next;
+      entry = entrance;
       conversation.clear();
       revision++;
       if (status) ctx.ui.setStatus("pi-peer", status);
@@ -339,10 +338,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
     end(message: Parameters<Turns["end"]>[0]) { turns.end(message); },
     settled(aborted: boolean, from: "agent" | "tree") {
       // Polling never runs between agent_start and agent_settled.
-      if (from === "agent" && running) {
-        for (const id of turns.releaseNotice())
-          pi.events.emit("pi:background-job-unconfirmed", { sessionId: session, source: "pi-peer", id });
-      }
+      if (from === "agent" && running) turns.releaseNotice();
       local = initialUser = running = false;
       if (aborted || from === "tree") conversation.clear();
       revision++;
@@ -362,7 +358,7 @@ export default function peer(pi: ExtensionAPI) {
   let active: ReturnType<typeof start> | undefined;
   function activate(ctx: ExtensionContext, entry?: Entrance, reason?: string) {
     const enabled = ctx.mode === "tui" && ctx.isProjectTrusted() && ctx.sessionManager.getSessionFile();
-    if (enabled && reason === "startup" && active?.rebind(ctx)) return;
+    if (enabled && reason === "startup" && active?.rebind(ctx, entry)) return;
     active?.close();
     if (!enabled || (!entry && reason !== "reload")) Mailbox.cancelReload(ctx.sessionManager);
     active = enabled ? start(pi, ctx, entry, reason) : undefined;
@@ -371,11 +367,23 @@ export default function peer(pi: ExtensionAPI) {
   // A background worker without an entrance must never fall back to
   // the trusted interactive surface. Only the host can opt into managed input.
   if (!managed && Object.keys(process.env).some(key => /^PI_.+_WORKER$/.test(key) && process.env[key] === "1")) return;
+  // Pi can preload a global copy before selecting the project package. Both hear
+  // the bus, but only the selected copy gets session_start. Either can arrive first.
+  let started: { ctx: ExtensionContext; reason: string } | undefined;
+  let offered: Entrance | undefined;
   if (managed) {
+    function connect() {
+      if (!started || !offered || offered.ctx.sessionManager !== started.ctx.sessionManager) return;
+      activate(started.ctx, offered, started.reason);
+      started = offered = undefined;
+    }
     pi.events.on("pi:session-entry", data => {
       const entry = data as Entrance;
-      if (typeof entry.current === "function") activate(entry.ctx, entry);
+      if (typeof entry?.current !== "function") return;
+      offered = entry;
+      connect();
     });
+    pi.on("session_start", ({ reason }, ctx) => { started = { ctx, reason }; connect(); });
   } else {
     pi.registerFlag("peer-name", { type: "string", description: "Set this session’s local peer alias at launch" });
     pi.on("session_start", (event, ctx) => {
@@ -385,7 +393,11 @@ export default function peer(pi: ExtensionAPI) {
       }
     });
   }
-  pi.on("session_shutdown", event => { active?.close(event.reason === "reload"); active = undefined; });
+  pi.on("session_shutdown", event => {
+    started = offered = undefined;
+    active?.close(event.reason === "reload");
+    active = undefined;
+  });
   pi.on("ui_prompt_start", () => active?.prompt(1));
   pi.on("ui_prompt_end", () => active?.prompt(-1));
   pi.registerMessageRenderer("peer", copy.incoming);
@@ -400,8 +412,10 @@ export default function peer(pi: ExtensionAPI) {
     getArgumentCompletions: prefix => active?.complete(prefix) ?? null,
     async handler(args, ctx) {
       if (!active) return ctx.ui.notify("Peer needs a trusted, persistent Pi TUI.", "warning");
-      try { ctx.ui.notify(await active.command(args), "info"); }
-      catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
+      try {
+        const text = await active.command(args);
+        if (text) ctx.ui.notify(text, "info");
+      } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
     },
   });
 }

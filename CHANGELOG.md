@@ -1,5 +1,9 @@
 # pi-peer
 
+## [0.8.0]
+
+- A saved session again reclaims its last name on resume if available. If it is taken, Pi warns once and continues unnamed. Use `/peer leave` to forget the name. Set names discarded by 0.7.x once more after upgrading.
+
 ## [0.7.0]
 
 - Resuming a saved session no longer reclaims its alias, even if the name is free. Only a live `/reload` keeps the name. Replies still belong to the original session, not a new holder of the alias.

@@ -22,6 +22,8 @@ pi install npm:pi-buff-peer
 
 Choose one source (Git alternative, also used by `pibuff`: `pi install git:github.com/norepfy/pi-peer`). Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
 
+You can install the same source globally and in a project. A trusted project uses its own copy when configured, otherwise the global one. If both are installed, update both so an older global copy cannot claim the session lock during startup.
+
 Reload both trusted TUI sessions. To load temporarily instead: `pi -e /absolute/path/to/pi-peer/extensions/index.ts`.
 
 ### Set a name at launch
@@ -35,7 +37,9 @@ The alias works before the first prompt and is independent of Pi’s `--name` ti
 
 In Herdr, the Agents sidebar shows your peer name, for example `pi (neo)`. Renaming or leaving updates the display without changing the tab title or Herdr agent name.
 
-Exiting or crashing frees the name immediately. Only `/reload` in the same live session keeps it. Switching to a different session, forking, or reopening a saved session starts anonymous by default. Pi won’t reclaim the old name even if it’s free, or warn you if it’s taken. Use `/peer name <alias>` or launch with `--peer-name` to claim an available name.
+A saved session remembers its last successful name but releases it immediately on exit or crash. On resume, it reclaims the name if free. If another session has it, Pi warns once and continues unnamed. It won’t take over when the name becomes free. Resume again or use `/peer name <alias>` to try again.
+
+`--peer-name` takes precedence on launch. `/reload` preserves the current name or anonymous state. `/peer leave` releases and forgets the name. New sessions and forks start unnamed.
 
 Offline sessions cannot receive new messages. Accepted requests, replies and threads stay with the original session, never the next holder of its name. A session that Pi has not saved cannot be resumed.
 
@@ -53,26 +57,28 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 
 ### Contacting peers from a Lark or Feishu DM (optional)
 
-With both extensions installed and updated, the bot admin can DM “Set this session’s peer name to alpha” and confirm the card. Both naming and renaming require approval. The alias lasts only while this session is online. Groups and other users cannot use this entrance.
+With `pi-lark` and `pi-peer` installed and updated, the bot admin can DM “Set this session’s peer name to alpha” and confirm the card. Both naming and renaming require approval. The same resume rules apply. Groups and other users cannot use this entrance.
 
-After “Ask neo for an update” is delivered, “Ask them again” can follow without another prompt for up to 10 minutes. This is limited to consecutive messages in the same DM to the same live recipient. The bot shows who received the follow-up. Follow-ups do not extend the window. Name the recipient, especially when switching. For quotes, attachments, unclear recipients or a reassigned name, check the recipient, action and message on the card. A one-time approval does not authorize future sends.
+Say who should receive the message and what to send. For example: “Ask the reviewer: has the build passed?” A clear request to one online peer can go through without a card if Pi can relay your exact words. If the recipient or text needs confirmation, review the preview. Discussing a branch name alone is not a request to contact someone.
+
+After “Ask neo for an update” is delivered, “Ask them” can follow without another prompt for up to 10 minutes. This is limited to consecutive messages in the same DM to the same live recipient. The bot shows who received the follow-up. Follow-ups do not extend the window. Name the recipient, especially when switching. For quotes, attachments, unclear recipients or a reassigned name, check the recipient, action and message on the card. A one-time approval does not authorize future sends.
 
 `/stop` breaks the sequence. `/new` starts a fresh anonymous session. Reusing a name does not transfer threads or stop tasks running in other sessions.
 
-### Waiting for a review (optional)
+Other trusted hosts can implement the same [`pi:session-entry` contract](https://github.com/norepfy/pi-buff/blob/main/README.md#session-entry). Local sessions need no provider.
 
-With an up-to-date `pi-goal` and `pi-peer`, try `/goal Ask main to review the patch, address the findings and rerun the tests`. No `pi-wake` is needed. A local `ask` can be awaited. Progress and questions keep it open; an answer or interruption lets the agent reassess the goal. Neither proves completion or grants permission.
+### Local reviews
 
-Tracked results and other requests arrive in separate batches, in order. To avoid reply loops, a notification or an automatic check cannot start a new conversation while handling a reply. Ask for another review in a fresh turn.
+Try `/goal Ask main to review the patch, address the findings and rerun the tests` with `pi-goal`. No `pi-wake` is needed. A review arrives as an ordinary input. The agent can use it to continue the work, but it neither grants permission nor restarts a stopped goal. To prevent reply loops, a turn processing a reply cannot start a new conversation.
 
-If the reviewer exits before picking up the request, `/goal` still shows the pending ID. Check the original session before retrying. **Esc** stops the goal, not the other session. Pi does not automatically redeliver a result removed from its queue. If delivery is unconfirmed, check the original review and use `/goal resume` rather than sending another request. Removing a request that itself needs a reply can block further mail until reload.
+**Esc** doesn't cancel work in the other session. If a reviewer exits before picking up the request or a reply is removed from Pi's queue, check the other session before retrying. Removed replies are not automatically resent. Removing a request that itself needs a reply can block further mail until reload.
 
 ### Commands
 
 ```text
 /peer               List online contacts
 /peer name <alias>  Set or change the alias
-/peer leave         Release the alias, keeping messages
+/peer leave         Release and forget the alias, keeping messages
 ```
 
 Tab completes commands. Aliases are case-insensitive, up to 32 letters (including Chinese), digits, `-` or `_`. Send, follow up and reply in natural language. An `unnamed peer #…` label is not a contact; use the original conversation.

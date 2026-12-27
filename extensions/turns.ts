@@ -1,16 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI, ExtensionContext, MessageStartEvent, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, MessageStartEvent } from "@earendil-works/pi-coding-agent";
 import { databaseBusy, unnamed, type Delivery, type Mail, type Mailbox } from "./mailbox.ts";
 
 type Message = MessageStartEvent["message"];
 type Destination = (text: string, signal: AbortSignal) => Promise<void>;
-type Batch = { details: { token: string }; rows: Delivery[]; results: string[]; mixed?: boolean; answer?: string };
+type Batch = { details: { token: string }; rows: Delivery[]; mixed?: boolean; answer?: string };
 
-export interface JobQuery {
-  sessionId: string;
-  event: ToolExecutionEndEvent | MessageStartEvent;
-  add(source: string, id: string): void;
-}
 export const topic = (m: Mail) => m.thread ?? m.id;
 export const label = (owner: string, name: string) => name === unnamed ? name + "#" + owner.slice(0, 8) : name;
 
@@ -62,30 +57,6 @@ export class Turns {
   private guarded = false;
   private pending?: Batch;
   private destinations = new Map<string, { deliver: Destination; signal: AbortSignal }>();
-  private launches = new Map<string, string>();
-  private tracked = new Set<string>();
-
-  // A tool result can be rewritten or rejected by another extension. Only
-  // the creating call can offer its local reply at the final success hook.
-  launch(callId: string, id?: string) {
-    if (id) this.launches.set(callId, id);
-    else this.launches.delete(callId); // An unqueried, rejected call ID can be reused.
-  }
-
-  jobs({ event, add }: JobQuery) {
-    if (event.type === "tool_execution_end") {
-      if (event.toolName !== "peer") return;
-      const id = this.launches.get(event.toolCallId);
-      this.launches.delete(event.toolCallId);
-      if (!id || event.isError) return;
-      add("pi-peer", id);
-      this.tracked.add(id);
-    } else if (event.type === "message_start") {
-      const batch = this.delivery(event.message);
-      if (batch) for (const id of batch.results.splice(0)) add("pi-peer", id);
-    }
-  }
-
   private delivery(message: Message) {
     if (message.role === "custom" && message.customType === "peer")
       return this.deliveries.get(message.details as object);
@@ -96,9 +67,8 @@ export class Turns {
   // never resend, and never give up an unresolved reply route.
   releaseNotice() {
     const batch = this.offered;
-    if (!batch || batch.rows.some(r => r.target)) return [];
+    if (!batch || batch.rows.some(r => r.target)) return;
     this.offered = undefined;
-    return batch.results;
   }
 
   defer(id: string, deliver: Destination, signal: AbortSignal) {
@@ -112,9 +82,7 @@ export class Turns {
     if (this.offered || this.active) return;
     this.flush(box, ctx);
     if (this.pending) return;
-    // Do not mix a tracked outcome with a request that owns a return route.
-    const tracked = this.tracked.size ? new Set(this.tracked) : undefined;
-    const rows = box.take(tracked).filter(({ mail, event }) => {
+    const rows = box.take().filter(({ mail, event }) => {
       if (event !== "answered" || !mail.answer) return true;
       const d = this.destinations.get(mail.id);
       if (!d) return true;
@@ -126,9 +94,7 @@ export class Turns {
     if (!rows.length) return;
     const { content, history } = input(rows);
     const details = Object.freeze({ token: randomUUID(), history });
-    const results = rows.flatMap(({ mail, event }) =>
-      event !== "message" && this.tracked.delete(mail.id) ? [mail.id] : []);
-    this.offered = { details, rows, results };
+    this.offered = { details, rows };
     this.deliveries.set(details, this.offered);
     try {
       pi.sendMessage({ customType: "peer", display: true, content, details },
@@ -194,7 +160,6 @@ export class Turns {
   settle(box: Mailbox, ctx: ExtensionContext, aborted: boolean) {
     this.opening = undefined;
     this.guarded = this.unanswered = false;
-    this.launches.clear();
     this.finish(box, ctx, aborted);
   }
 
