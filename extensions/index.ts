@@ -159,7 +159,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, entry?: Entrance, reason
         clearInterval(retry);
         box.name(value);
         refresh();
-        return { text: label(box.owner, value) };
+        return { text: `Your peer name is now ${value}.` };
       }
       case "ask":
       case "tell": {
@@ -372,7 +372,7 @@ export default function peer(pi: ExtensionAPI) {
     async handler(args, ctx) {
       if (!active) return ctx.ui.notify("Peer needs a trusted, persistent Pi TUI.", "warning");
       try { ctx.ui.notify(await active.command(args), "info"); }
-      catch (error) { ctx.ui.notify(String(error), "error"); }
+      catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
     },
   });
 }

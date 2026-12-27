@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, MessageStartEvent, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
-import { databaseBusy, type Delivery, type Mail, type Mailbox } from "./mailbox.ts";
+import { databaseBusy, unnamed, type Delivery, type Mail, type Mailbox } from "./mailbox.ts";
 
 type Message = MessageStartEvent["message"];
 type Destination = (text: string, signal: AbortSignal) => Promise<void>;
@@ -12,7 +12,7 @@ export interface JobQuery {
   add(source: string, id: string): void;
 }
 export const topic = (m: Mail) => m.thread ?? m.id;
-export const label = (owner: string, name: string) => name + "#" + owner.slice(0, 8);
+export const label = (owner: string, name: string) => name === unnamed ? name + "#" + owner.slice(0, 8) : name;
 
 function input(rows: Delivery[]) {
   const instruction = rows.length > 1 && rows.some(r => r.target)

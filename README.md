@@ -39,7 +39,7 @@ Offline sessions cannot receive new messages. Accepted requests, replies and thr
 
 ### Send a message
 
-In the receiving session, run `/peer name main` or ask Pi to set its peer alias to main and confirm the change. The footer shows the alias. From another session say “Ask main if any tasks are still running.” You do not need your own alias or to switch sessions.
+In the receiving session, run `/peer name main` or ask Pi to set its peer alias to main and confirm the change. Named sessions appear as just their alias, such as `main`. Only anonymous sessions show a short ID. From another session say “Ask main if any tasks are still running.” You do not need your own alias or to switch sessions.
 
 **Naming a session lets other local Pi sessions in the same profile send it work.** Incoming messages are normal inputs to its main agent, with its context, tools, permissions and existing approval rules. This can perform actions and incur model charges. Answers return to the originating session. Use only among mutually trusted sessions. Messages are stored in Pi history and the local plaintext database under `<Pi agent dir>/pi-peer`. Restart all sessions sharing this profile together. Incompatible databases are not migrated automatically.
 

@@ -26,6 +26,8 @@ export type Delivery = {
   mail: Mail; event: ChatEvent["event"]; target?: Mail; clarification?: boolean;
 };
 
+const nameTaken = (name: string) => `“${name}” is already taken. Choose another name.`;
+
 export function alias(name: string) {
   const value = name.trim().normalize("NFKC");
   if (!/^[\p{L}\p{N}_-]{1,32}$/u.test(value)) throw Error("Use 1–32 letters, digits, _ or -.");
@@ -101,7 +103,7 @@ export class Mailbox {
         if (launchName === undefined) return;
         let name: string;
         try { name = alias(launchName); } catch (error) { return String(error); }
-        if (!this.claim(name)) return "Peer name already taken.";
+        if (!this.claim(name)) return nameTaken(name);
       });
       if (continuing) bridge.release();
     } catch (error) {
@@ -261,7 +263,8 @@ export class Mailbox {
   }
 
   name(input: string) {
-    if (!this.write(() => this.claim(alias(input)))) throw Error("Peer name already taken.");
+    const name = alias(input);
+    if (!this.write(() => this.claim(name))) throw Error(nameTaken(name));
   }
 
   leave() {
