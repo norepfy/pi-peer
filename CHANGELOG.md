@@ -1,5 +1,11 @@
 # pi-peer
 
+## [0.9.0]
+
+- Admin DM messages, follow-ups and replies are sent without confirmation cards; only naming or renaming requires approval. Recipients are resolved at delivery and access is checked for each action.
+- A peer name is an address, not a permanent identity: changing hands affects only new messages. Existing messages, replies and threads stay with the original session.
+- Managed sessions, including delegated Pi sessions, require a matching session entry and never fall back to local privileges.
+
 ## [0.8.0]
 
 - A saved session again reclaims its last name on resume if available. If it is taken, Pi warns once and continues unnamed. Use `/peer leave` to forget the name. Set names discarded by 0.7.x once more after upgrading.
