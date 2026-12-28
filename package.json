@@ -7,7 +7,7 @@
   },
   "type": "module",
   "description": "Exchange messages by name between local Pi sessions.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "keywords": ["pi-package"],
   "files": ["extensions", "assets", "README.zh.md", "CHANGELOG.md"],
   "pi": {
