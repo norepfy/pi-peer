@@ -53,13 +53,15 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 - For a single request, the first final answer goes back automatically. A later check cannot replace it. If Pi combines the request with another queued input, there is no automatic reply. The agent must use `peer reply` for each `replyTo` before finishing or the request is marked `interrupted`. Progress and clarification keep the original request open. Final answers do not start a reply loop.
 - A peer request that starts its own turn may include startup context. Before the first assistant response, Pi cannot distinguish an extension’s custom `steer` from that context. Its content may be included in the automatic reply. Use `followUp` for separate inputs.
 - Aborted, incomplete or unaddressed requests are marked `interrupted`, not retried. To finish an interrupted reply, tell Pi which message to answer. Delivery is not completion.
-- No other extension is required. With a compatible entrance such as a pi-lark admin DM, only the matching final reply goes back to that entrance, not local inputs or progress.
+- No other extension is required. With a compatible entrance such as an authorized pi-lark chat, only the matching final reply goes back to that entrance, not local inputs or progress.
 
-### Contacting peers from a Lark or Feishu DM (optional)
+### Contacting peers from Lark or Feishu (optional)
 
-With `pi-lark` and `pi-peer` installed and updated, the bot admin can DM “Set this session’s peer name to alpha” and confirm the card. Both naming and renaming require approval. The same resume rules apply. Groups and other users cannot use this entrance.
+With `pi-lark` and `pi-peer` installed, anyone authorized to use the bot can list and contact peers. Individual access works in DMs and groups; a group grant applies only in that group. Always @mention the bot in a group. Replies go to the original chat and are visible to the whole group there.
 
-**Messages, follow-ups and replies go out without a confirmation card.** For example, “Check the build, then ask neo for a review” can be followed by “Also tell them the tests passed.” Pi can rephrase the task and send multiple messages in one turn. It checks admin access for each action and shows the recipient. To review the wording first, ask Pi for a draft only.
+To publish a name, say “Set this session’s peer name to alpha.” Only the requester can confirm naming or renaming on the original card. A group shares one session and name. The same resume rules apply.
+
+**Messages, follow-ups and replies go out without a confirmation card.** For example, “Check the build, then ask neo for a review” can be followed by “Also tell them the tests passed.” Pi can rephrase the task and send multiple messages in one turn. It checks the sender’s access for each action and shows the recipient. To review the wording first, ask Pi for a draft only.
 
 `/stop` interrupts the current turn. `/new` starts a fresh anonymous session. Neither stops work already running in other sessions.
 

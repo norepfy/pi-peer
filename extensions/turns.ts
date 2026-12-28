@@ -147,6 +147,7 @@ export class Turns {
 
   // A custom follow-up can end a route but cannot grant a new one.
   get processing() { return !!this.active && !this.active.mixed; }
+  get mixed() { return !!this.active?.mixed; }
   get replyOnly() { return this.guarded; }
 
   target(id?: string, thread?: string) {

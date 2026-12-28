@@ -144,8 +144,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     const { op, name = "", id = "", text = "", thread } = request;
     const box = mailbox();
     if (thread !== undefined && (name || !["ask", "tell", "reply"].includes(String(op)))) throw Error("Use a name or a thread, not both.");
-    const replyOnly = call && turns.replyOnly;
-    if (replyOnly && call.origin && (op === "ask" || op === "tell" || op === "reply"))
+    const replyOnly = call && !call.origin && turns.replyOnly;
+    if (call?.origin && turns.mixed && (op === "ask" || op === "tell" || op === "reply"))
       throw Error("Wait for the peer turn to finish before sending from another entrance.");
     switch (op) {
       case "list":
@@ -239,7 +239,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
   pi.registerTool<typeof parameters, { to?: string }, { header?: Text }>({
     name: "peer", label: "Peer", executionMode: "sequential", parameters,
     description: copy.toolDescription + (entry
-      ? " In a DM, send only if the user clearly wants to contact a peer now. Distinguish the recipient from the subject of a request. If unclear, ask the user. Use thread to continue a conversation."
+      ? " Send only if the user clearly wants to contact a peer now. Distinguish the recipient from the subject of a request. If unclear, ask the user. Use thread to continue a conversation."
       : ""),
     renderShell: "self",
     renderCall(args, theme, { expanded, outputPad, state }) {
