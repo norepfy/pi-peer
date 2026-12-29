@@ -17,10 +17,10 @@ Reach a local Pi session by name across projects in the same profile. Only the r
 Requires a trusted terminal UI (TUI), Pi >= 1.10, Node.js >= 22.20, the same OS user and Pi agent directory (`~/.pi/agent` or `PI_CODING_AGENT_DIR`), and session persistence enabled (no `--no-session`).
 
 ```sh
-pi install npm:pi-buff-peer
+pi install git:github.com/norepfy/pi-peer
 ```
 
-Choose one source (Git alternative, also used by `pibuff`: `pi install git:github.com/norepfy/pi-peer`). Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
+This is the Git source used by `pibuff`. The npm alternative (`pi install npm:pi-buff-peer`) at 0.9.1 does not include pending reply changes and background contact reservations. Use the same source globally and in projects. Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
 
 You can install the same source globally and in a project. A trusted project uses its own copy when configured, otherwise the global one. If both are installed, update both so an older global copy cannot claim the session lock during startup.
 

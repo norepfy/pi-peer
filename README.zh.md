@@ -17,10 +17,10 @@
 需要可信的终端界面（TUI）、Pi >= 1.10、Node.js >= 22.20、相同的操作系统账号与 Pi 配置目录（`~/.pi/agent` 或 `PI_CODING_AGENT_DIR`），并启用会话保存（不要使用 `--no-session`）。
 
 ```sh
-pi install npm:pi-buff-peer
+pi install git:github.com/norepfy/pi-peer
 ```
 
-仅选择一种来源（Git 备选，也是 `pibuff` 使用的来源：`pi install git:github.com/norepfy/pi-peer`）。切换来源前，请先在原安装范围移除旧来源（`pi remove npm:pi-buff-peer` 或 `pi remove git:github.com/norepfy/pi-peer`）。
+以上是 `pibuff` 使用的 Git 来源。npm 版（`pi install npm:pi-buff-peer`）的 0.9.1 不含待发回信改口与后台联系预约。全局和项目请用同一来源。切换来源前，请先在原安装范围移除旧来源（`pi remove npm:pi-buff-peer` 或 `pi remove git:github.com/norepfy/pi-peer`）。
 
 同一来源可以同时安装在全局和项目内。可信项目优先使用项目版，未安装项目版时使用全局版。如果两处都装了，请同时更新两处，避免旧版全局扩展在项目加载前抢占会话锁。
 
