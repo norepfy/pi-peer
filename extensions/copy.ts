@@ -4,9 +4,10 @@ import { Text } from "@earendil-works/pi-tui";
 import { plain, unnamed } from "./mailbox.ts";
 
 export const toolDescription =
-  "List online peers or contact a local Pi session: ask or tell with name and text. Its main agent works and responds automatically; do not poll. " +
-  "For [peer] batches reply separately with id=replyTo and text. To clarify use ask with thread; tell with thread reports progress. " +
-  "Set this session's peer alias with name. Delegated tasks use receipts.";
+  "List online peers or set this session's alias with name. Ask or tell with name and text sends work. Ask with thread follows up. " +
+  "Outgoing answers arrive automatically. Result with id checks a request; answered does not imply chat delivery. " +
+  "Recipient of an incoming [peer] task only: id=replyTo selects the request. Ask by id for clarification or locally by name for onward work; answers resume the task. " +
+  "Hold postpones your reply silently; tell by id or thread sends progress. Both suppress automatic final text. Locally, wakeId reserves a reply on that job's event. To contact a peer after a scheduled job, defer with wakeId and the intended name or thread, without text. To add another, defer again. To cancel all contacts for the job, use route with mode=cancel and wakeId. Verify the job on wake, then ask each reserved contact once. Reply with id and text answers once.";
 
 export const commands = [
   { value: "name ", label: "name <alias>", description: "Set or rename this session's alias" },
@@ -18,6 +19,10 @@ export const help = [
   "/peer — List online peers",
   ...commands.map(c => "/peer " + c.label + " — " + c.description),
 ].join("\n");
+
+// Transcripts and partial tool calls can contain text that never passed validation.
+export const visible = (text: string) =>
+  stripVTControlCharacters(text).replace(/(?![\t\n])[\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, "�");
 
 export const tag = (theme: Theme) => theme.fg("customMessageLabel", theme.bold("[peer]"));
 
@@ -45,7 +50,7 @@ export function line(theme: Theme, direction: "from" | "to", peer: string, kind:
 
 // Render the recorded input, not a second copy or a lookup by today's alias.
 export const incoming: MessageRenderer = (message, { expanded, outputPad }, theme) => {
-  const raw = stripVTControlCharacters(typeof message.content === "string" ? message.content
+  const raw = visible(typeof message.content === "string" ? message.content
     : message.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"));
   if (!expanded && raw.startsWith("[peer] ") && raw.includes("\n")) {
     try {
