@@ -4,10 +4,9 @@ import { Text } from "@earendil-works/pi-tui";
 import { plain, unnamed } from "./mailbox.ts";
 
 export const toolDescription =
-  "List online peers or set this session's alias with name. Ask or tell with name and text sends work. Ask with thread follows up. " +
-  "Outgoing answers arrive automatically. Result with id checks a request; answered does not imply chat delivery. " +
-  "For incoming requests, id=replyTo selects the return address, including after other input. Reply with id and text answers once. Ask by id for clarification; locally add name or thread for onward work linked to that return. Hold waits silently; tell by id or thread sends progress. Both suppress automatic final text. " +
-  "Locally, wakeId reserves a held reply for a job event. Defer with wakeId and name or thread reserves one ask on wake. Route with mode=cancel and wakeId releases those reservations.";
+  "List peers or set your alias with name. Ask or tell with name and text sends work. Answers arrive automatically; result by id distinguishes chat delivery. " +
+  "For one incoming request just answer. On its job wake, verify then tell with text only to report back, even after answering. No hold needed. " +
+  "For batches select id=replyTo. Reply answers, ask clarifies, tell reports progress, hold waits silently. Defer with wakeId and name reserves a new contact; route cancel releases it.";
 
 export const commands = [
   { value: "name ", label: "name <alias>", description: "Set or rename this session's alias" },
@@ -32,6 +31,7 @@ const incomingVerbs = new Map([
   ["reply", "replies"],
   ["clarify", "follows up"],
   ["progress", "reports progress"],
+  ["report", "reports"],
   ["interrupted", "was interrupted"],
 ]);
 const outgoingVerbs = new Map([["ask", "ask"], ["tell", "tell"], ["reply", "reply to"]]);

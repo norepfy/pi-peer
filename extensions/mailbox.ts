@@ -22,7 +22,7 @@ export const digest = (text: string) => createHash("sha256").update(text).digest
 
 export const identity = (id: string, birth: string) => digest(JSON.stringify([id, birth]));
 export type Delivery = {
-  mail: Mail; event: ChatEvent["event"]; target?: Mail; clarification?: boolean;
+  mail: Mail; event: ChatEvent["event"]; target?: Mail; clarification?: boolean; channel?: "open" | "close";
 };
 
 const nameTaken = (name: string) => `“${name}” is already taken. Choose another name.`;
@@ -164,8 +164,18 @@ export class Mailbox {
       let scope: object | string | undefined;
       let outstanding: number | undefined;
       let lastSeq: number | undefined;
+      let opening: string | undefined;
       for (const row of pending) {
-        const { seq, id, event } = row as ChatEvent;
+        const { seq, id, event: kind } = row as Omit<ChatEvent, "event"> & { event: ChatEvent["event"] | "open" | "close" };
+        // Leave the marker queued if the answer cannot join this batch.
+        if (kind === "open") { opening = id; continue; }
+        if (kind === "close") {
+          if (batch.length) break;
+          lastSeq = seq;
+          batch.push({ mail: this.get(id), event: "answered", channel: kind });
+          break;
+        }
+        const event = kind;
         // A synthesized answer has a single private destination.
         const separate = event !== "message" && isolate?.(id);
         if (separate && batch.length) break;
@@ -175,6 +185,9 @@ export class Mailbox {
         if (batch.length && task !== scope) break;
         scope = task;
         const progress = event === "message" && mail.thread && mail.kind === "tell";
+        // An independent report is private data, not steering for the next task.
+        const report = progress && !!mail.parent;
+        if (report && (messagesOnly || batch.length)) break;
         // A public reply must never include a private result. Progress has no reply route.
         if (!progress) {
           const reply = event === "message" || typeof task === "string" || (event === "answered" && !!mail.parent);
@@ -186,7 +199,8 @@ export class Mailbox {
         if (event === "message") {
           if (mail.recipient !== this.owner || mail.state !== "delivered") continue;
           this.db.prepare("UPDATE mail SET state=? WHERE id=?").run(progress ? "seen" : "started", id);
-          batch.push({ mail, event, target: progress ? undefined : mail, clarification: !!mail.parent });
+          batch.push({ mail, event, target: progress ? undefined : mail, clarification: !progress && !!mail.parent });
+          if (report) break;
         } else if (mail.sender === this.owner && event === mail.state) {
           // Either an onward result or a clarification can arrive first.
           // Keep automatic replies on hold until the last one is consumed.
@@ -213,7 +227,7 @@ export class Mailbox {
               RETURNING *`).get(next, task, this.owner) as Mail | undefined;
             batch.push({ mail, event, target });
           } else if (event === "answered" || event === "interrupted") {
-            batch.push({ mail, event });
+            batch.push({ mail, event, channel: opening === id ? "open" : undefined });
             if (separate) break;
           }
         }
@@ -316,9 +330,15 @@ export class Mailbox {
     this.write(() => this.forget());
   }
 
+  // A report references the precise request, not just a conversation
+  // (several chat senders can use the same thread). Never reopen its answer.
+  report(parent: Mail, text: string, nonce: string) {
+    return this.send({ thread: parent.thread ?? parent.id }, "tell", text, nonce, parent.id);
+  }
+
   // Resolve a name at delivery, not when the model last listed contacts.
   // A thread instead addresses the participants of its original message.
-  send(to: { name: string } | { thread: string }, kind: Mail["kind"], text: string, nonce: string, clarify?: string, managed = false, hold?: string) {
+  send(to: { name: string } | { thread: string }, kind: Mail["kind"], text: string, nonce: string, parentId?: string, managed = false, hold?: string) {
     const body = plain(text);
     const thread = "thread" in to ? to.thread : null;
     const key = "name" in to ? alias(to.name).toLowerCase() : null;
@@ -326,7 +346,7 @@ export class Mailbox {
       const existing = this.db.prepare("SELECT * FROM mail WHERE sender=? AND nonce=?").get(this.owner, nonce) as Mail | undefined;
       if (existing) {
         if (existing.body !== body || existing.kind !== kind || existing.thread !== thread ||
-            existing.parent !== (clarify ?? null) ||
+            existing.parent !== (parentId ?? null) ||
             (key !== null && existing.toName.toLowerCase() !== key)) throw Error("Conflicting peer request ID.");
         return { id: existing.id, created: false };
       }
@@ -348,18 +368,23 @@ export class Mailbox {
         fromName = this.self()?.name ?? unnamed;
       }
       if (hold !== undefined) this.hold(hold);
-      if (clarify !== undefined) {
-        // The writer lock covers both the transition to waiting and the new question.
-        const parent = this.get(clarify);
-        if (kind !== "ask" || parent.recipient !== this.owner || parent.sender !== recipient ||
-          (parent.thread ?? parent.id) !== thread || !["started", "held"].includes(parent.state) || parent.parent !== null) {
-          throw Error("Only clarify an active request, one question at a time. Do not nest clarifications.");
+      if (parentId !== undefined) {
+        const parent = this.get(parentId);
+        const related = parent.recipient === this.owner && parent.sender === recipient &&
+          (parent.thread ?? parent.id) === thread && !parent.parent;
+        if (kind === "tell") {
+          if (!related || parent.state !== "answered") throw Error("Not an answered incoming request.");
+          managed = !!this.returnStatus(parentId);
+        } else {
+          // Commit the transition to waiting and the new question together.
+          if (!related || !["started", "held"].includes(parent.state))
+            throw Error("Only clarify an active request, one question at a time. Do not nest clarifications.");
+          this.db.prepare("UPDATE mail SET state='waiting' WHERE id=?").run(parentId);
         }
-        this.db.prepare("UPDATE mail SET state='waiting' WHERE id=?").run(clarify);
       }
       const id = randomBytes(8).toString("hex");
       this.db.prepare(`INSERT INTO mail(id,nonce,sender,recipient,fromName,toName,kind,body,sent,thread,parent)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, recipient, fromName, toName, kind, body, Date.now(), thread, clarify ?? null);
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, nonce, this.owner, recipient, fromName, toName, kind, body, Date.now(), thread, parentId ?? null);
       // The external send and SQLite cannot commit atomically. Until an
       // acknowledgement is recorded, even an answered request is unconfirmed.
       if (managed) this.db.prepare("INSERT INTO managed_returns VALUES(?, 'unconfirmed')").run(id);
@@ -371,7 +396,7 @@ export class Mailbox {
     return this.db.prepare("SELECT status FROM managed_returns WHERE id=?").get(id)?.status as string | undefined;
   }
 
-  returned(rows: Pick<Delivery, "mail">[], status: "confirmed" | "review delivered" | "interrupted" | "continued" | "cancelled" | "silent", next?: string) {
+  returned(rows: Pick<Delivery, "mail">[], status: "confirmed" | "review delivered" | "interrupted" | "continued" | "cancelled" | "silent" | "not forwarded", next?: string) {
     // One acknowledgement applies to the whole synthesis, never a prefix.
     const update = this.db.prepare("UPDATE managed_returns SET status=? WHERE id=?");
     this.write(() => {
@@ -382,8 +407,11 @@ export class Mailbox {
   result(id: string) {
     const mail = this.get(id);
     if (mail.sender !== this.owner) throw Error("Use an outgoing request ID from this session.");
+    const reports = this.db.prepare(`SELECT m.id,m.body AS text,m.state,coalesce(r.status,'unknown') AS chatDelivery
+      FROM mail m LEFT JOIN managed_returns r ON r.id=m.id
+      WHERE m.parent=? AND m.kind='tell' AND m.recipient=? ORDER BY m.seq`).all(id, this.owner);
     return { id, thread: mail.thread ?? id, to: mail.toName, state: mail.state,
-      chatDelivery: this.returnStatus(id) ?? "unknown", answer: mail.answer };
+      chatDelivery: this.returnStatus(id) ?? "unknown", answer: mail.answer, ...reports.length && { reports } };
   }
 
   get(id: string) {
@@ -403,11 +431,22 @@ export class Mailbox {
 
   // An answer belongs to an accepted request, even if the sender has since
   // disconnected. Never resolve the original alias again.
-  respond(id: string, answer: string) {
-    const result = this.db.prepare(`UPDATE mail SET state='answered',answer=?
-      WHERE recipient=? AND id=? AND state IN ('started','held','interrupted')`)
-      .run(plain(answer, 64_000), this.owner, id);
-    if (!result.changes) throw Error("Not an open request.");
+  respond(id: string, answer: string, open = false) {
+    this.write(() => {
+      // Optional channel metadata never changes the ordinary answer event.
+      // The insert and answer trigger are adjacent or both rolled back.
+      if (open) this.db.prepare(`INSERT INTO chat_events(owner,id,event)
+        SELECT sender,id,'open' FROM mail WHERE id=? AND recipient=?`).run(id, this.owner);
+      const result = this.db.prepare(`UPDATE mail SET state='answered',answer=?
+        WHERE recipient=? AND id=? AND state IN ('started','held','interrupted')`)
+        .run(plain(answer, 64_000), this.owner, id);
+      if (!result.changes) throw Error("Not an open request.");
+    });
+  }
+
+  endReports(id: string) {
+    this.db.prepare(`INSERT INTO chat_events(owner,id,event)
+      SELECT sender,id,'close' FROM mail WHERE id=? AND recipient=?`).run(id, this.owner);
   }
 
   interrupt(id?: string) {

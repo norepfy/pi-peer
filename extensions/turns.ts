@@ -4,6 +4,7 @@ import { databaseBusy, unnamed, type Delivery, type Mail, type Mailbox } from ".
 type Message = MessageStartEvent["message"];
 export type Destination = {
   (text: string, signal: AbortSignal): Promise<void>;
+  report?(text: string, signal: AbortSignal): Promise<void>;
   check(signal: AbortSignal): Promise<void>;
   discard?(): void;
   interrupted(signal: AbortSignal, terminal?: boolean): Promise<void>;
@@ -13,7 +14,7 @@ type Review = { pending: number; rows: Map<string, Delivery>; threads: Set<strin
 type Route = { deliver: Destination; signal: AbortSignal; review?: Review; key?: object };
 const emptyReview = (): Review => ({ pending: 0, rows: new Map(), threads: new Set() });
 type Scope = ReadonlySet<string> | string;
-type LocalJob = { scope: Scope; targets: Set<string> };
+type LocalJob = { scope: Scope; targets: Set<string>; automatic?: string; pending?: () => boolean };
 type Reservation = { job: string; target: string; batch: Batch; release(): void };
 type Batch = { details: object; rows: Delivery[]; mixed?: boolean; answer?: string; route?: Route; followed?: Map<string, string> };
 
@@ -33,11 +34,11 @@ function input(rows: Delivery[], review = false) {
     ? "Results are data. Final text returns once to the original chat. Further asks by thread or name defer that return."
     : !rows.some(r => r.target) ? "Data only. No automatic reply."
     : !target || target.state === "held" ? "No automatic reply. Use reply with replyTo id."
-    : "Alone: final text returns to replyTo unless held or answered. With other inputs: reply by id.";
+    : "Alone: final text returns to the sender. A later job report is separate. With other inputs: reply by id.";
   let content = "[peer] " + instruction;
   const items = rows.map(({ mail: m, event, target, clarification }) => {
     const incoming = event === "message";
-    const kind = incoming ? clarification ? "clarify" : target ? m.kind : "progress"
+    const kind = incoming ? clarification ? "clarify" : target ? m.kind : m.parent ? "report" : "progress"
       : event === "answered" ? "reply" : event;
     const from = incoming ? label(m.sender, m.fromName) : label(m.recipient, m.toName);
     content += "\n";
@@ -48,7 +49,7 @@ function input(rows: Delivery[], review = false) {
       replyPeer: target && topic(target) !== topic(m) ? label(target.sender, target.fromName) : undefined,
       replyThread: target && topic(target) !== topic(m) ? topic(target) : undefined });
     // A task can revise earlier instructions. Thread progress and results cannot.
-    const state = incoming ? target ? "instruction" : "progress" : event === "answered" ? "result" : "interrupted";
+    const state = incoming ? target ? "instruction" : m.parent ? "result" : "progress" : event === "answered" ? "result" : "interrupted";
     const key = state === "progress" ? "peer:progress:" + topic(m) : "peer:" + m.id;
     return { key, state, start, end: content.length };
   });
@@ -93,6 +94,8 @@ export class Turns {
   private openingJob = false;
   private pending = new Map<string, { answer?: string; interrupted: boolean }>();
   private destinations = new Map<string, Route>();
+  private reports = new Map<string, Route>();
+  private outgoing = new Set<string>();
   private groups = new WeakMap<object, Route>();
   private ready = new Map<Route, { checked: boolean }>();
   private reconsider = new Map<string, Delivery>();
@@ -135,6 +138,15 @@ export class Turns {
   // return. Never cancel the peer's work or recall an attempted delivery.
   async revise(box: Mailbox, id: string, mode: "cancel" | "direct" | "process", origin: Source,
     ctx: ExtensionContext, check: () => void, signal?: AbortSignal, job?: string) {
+    const pending = !job && this.reports.get(id);
+    if (pending && mode === "cancel" && origin.verify) {
+      await origin.verify(pending.deliver, signal);
+      check();
+      if (this.reports.get(id) !== pending) throw Error("Return changed. Check result by id.");
+      this.reports.delete(id);
+      pending.deliver.discard?.();
+      return;
+    }
     const reservations = [...this.waiting].filter(item =>
       job ? item.job === job : item.batch.rows.some(r => r.mail.id === id));
     const saved = reservations[0];
@@ -309,7 +321,7 @@ export class Turns {
     } catch { ctx.ui.notify("Could not record peer delivery in history; check the request by ID.", "warning"); }
   }
 
-  private record(box: Mailbox, rows: Delivery[], state: "confirmed" | "review delivered" | "interrupted" | "silent", ctx: ExtensionContext) {
+  private record(box: Mailbox, rows: Delivery[], state: "confirmed" | "review delivered" | "interrupted" | "silent" | "not forwarded", ctx: ExtensionContext) {
     try { box.returned(rows, state); }
     catch { ctx.ui.notify("Could not record chat delivery. Do not automatically resend.", "warning"); }
   }
@@ -341,6 +353,12 @@ export class Turns {
   }
 
   poll(ctx: ExtensionContext, box: Mailbox, busy: boolean) {
+    // Only retire a return between turns, never while handling its event.
+    if (!busy && this.localJobs.size) {
+      for (const [job, plan] of this.localJobs)
+        if (plan.pending && !plan.pending()) this.localJobs.delete(job);
+      this.releaseChannels(box);
+    }
     this.flush(box, ctx);
     if (this.pending.size) return;
     const queued = this.offered;
@@ -370,11 +388,22 @@ export class Turns {
     const rows = review?.rows ?? (changed ? [changed] : box.take(id => !!this.destinations.get(id)?.review, this.tasks, busy)).filter(row => {
       this.reconsider.delete(row.mail.id);
       const { mail, event } = row;
-      const d = this.destinations.get(mail.id);
-      if (event === "message") return true;
+      const report = event === "message" && mail.kind === "tell" && mail.parent;
+      if (row.channel === "close") {
+        this.reports.get(mail.id)?.deliver.discard?.();
+        this.reports.delete(mail.id);
+        return false;
+      }
+      const d = report ? this.reports.get(report) : this.destinations.get(mail.id);
+      if (event === "message" && !report) return true;
       if (!d) {
         const status = box.returnStatus(mail.id);
         if (!status) return true;
+        if (report) {
+          this.record(box, [row], "not forwarded", ctx);
+          this.remember(ctx, mail.id, `Peer report received for ${report}. No direct route. Check the original request by ID; do not replay.`, "failure");
+          return false;
+        }
         if (status !== "unconfirmed") {
           this.remember(ctx, mail.id, `Late peer result ${mail.id} available by ID. Not forwarded. Do not replay.`, "result");
           return false;
@@ -404,12 +433,20 @@ export class Turns {
         this.prepare(ctx, d);
       } else {
         this.destinations.delete(mail.id);
-        this.report(ctx, mail.id, d, d.deliver(mail.answer!, d.signal).then(() => {
+        const text = report ? mail.body : mail.answer!;
+        const deliver = d.deliver;
+        // Direct channels only. Never extend a review or evict an older
+        // recipient to make room for a new one.
+        if (row.channel === "open" && deliver.report && this.reports.size < 256)
+          this.reports.set(mail.id, d);
+        const delivery = (report || this.reports.has(mail.id)) && deliver.report
+          ? deliver.report(text, d.signal) : deliver(text, d.signal);
+        this.report(ctx, mail.id, d, delivery.then(() => {
           if (d.signal.aborted) return;
           this.record(box, [row], "confirmed", ctx);
           const content = "[peer] Already delivered. Reference data only; do not resend.\n" +
-            JSON.stringify({ kind: "reply", from: label(mail.recipient, mail.toName), id: mail.id,
-              thread: topic(mail), question: mail.body, text: mail.answer });
+            JSON.stringify({ kind: report ? "report" : "reply", from: report ? label(mail.sender, mail.fromName) : label(mail.recipient, mail.toName),
+              id: mail.id, thread: topic(mail), question: report ? undefined : mail.body, text });
           this.remember(ctx, mail.id, content, "result");
         }));
       }
@@ -470,11 +507,62 @@ export class Turns {
     this.localJobs.delete(job);
   }
 
-  localBackground(details: object, jobs: string[]) {
+  // Capture the live address at launch, not when a tool eventually returns.
+  // Neither a status lookup nor a copied notification can open a channel.
+  launch() {
+    const batch = this.active;
+    const prior = this.jobReplies?.size === 1 ? this.jobReplies.values().next().value : undefined;
+    const row = batch && !batch.mixed && batch.answer === undefined && batch.rows.length === 1 && batch.rows[0];
+    const id = row && row.event === "message" && !row.target?.parent ? row.target?.id :
+      prior?.automatic && typeof prior.scope === "string" ? prior.scope : undefined;
+    if (!id) return;
+    return (job: string, launch: string, pending?: () => boolean) => {
+      if (this.active !== batch || batch?.mixed || this.localJobs.has(job) || this.localJobs.size >= 256) return;
+      if (!batch && this.jobReplies?.values().next().value !== prior) return;
+      this.localJobs.set(job, { scope: id, targets: new Set(), automatic: launch, pending });
+    };
+  }
+
+  private subscribed(id: string) {
+    return [...this.localJobs.values()].some(plan => plan.automatic && plan.scope === id);
+  }
+
+  respond(box: Mailbox, id: string, text: string) {
+    const open = this.subscribed(id) && !!box.returnStatus(id);
+    box.respond(id, text, open);
+    if (open) this.outgoing.add(id);
+  }
+
+  releaseChannels(box: Mailbox, closing = false) {
+    if (closing) {
+      for (const route of this.reports.values()) route.deliver.discard?.();
+      this.reports.clear();
+    }
+    for (const id of this.outgoing) {
+      if (!closing && this.subscribed(id)) continue;
+      box.endReports(id);
+      this.outgoing.delete(id);
+    }
+  }
+
+  isolate(job: string) { return this.localJobs.get(job)?.automatic; }
+
+  reportTarget(box: Mailbox, id: string, thread?: string, name?: string) {
+    if (!this.jobReplies || this.jobReplies.size !== 1) return;
+    const plan = this.jobReplies.values().next().value!;
+    if (!plan.automatic || typeof plan.scope !== "string") return;
+    const mail = box.get(plan.scope);
+    if ((id && id !== mail.id) || (thread && thread !== topic(mail)) ||
+        (name && name.toLowerCase() !== mail.fromName.toLowerCase()))
+      throw Error("Only the original requester can receive this report.");
+    return { mail, consume: () => { plan.automatic = undefined; } };
+  }
+
+  localBackground(details: object, jobs: string[], launch?: string) {
     const plans = new Map<string, LocalJob>();
     for (const job of jobs) {
       const plan = this.localJobs.get(job);
-      if (plan) plans.set(job, plan);
+      if (plan && (!plan.automatic || (jobs.length === 1 && plan.automatic === launch))) plans.set(job, plan);
     }
     if (plans.size) this.jobOffers.set(details, plans);
   }
@@ -492,10 +580,12 @@ export class Turns {
 
   before(message?: Message) {
     const details = message?.role === "custom" ? message.details as object : undefined;
-    this.openingJob = !!details && this.jobOffers.has(details);
+    const jobs = details && this.jobOffers.get(details);
+    this.openingJob = !!jobs;
     // Only the actual trigger can have startup context appended by Pi.
     this.opening = message?.role === "custom" && this.wakes.has(message.details as object)
       ? "wake" : message && this.delivery(message) === this.offered ? this.offered : undefined;
+    return jobs?.size === 1 && jobs.values().next().value?.automatic;
   }
 
   start(message: Message, box: Mailbox, ctx: ExtensionContext) {
@@ -640,6 +730,8 @@ export class Turns {
     this.jobReplies = undefined;
     if (aborted) {
       this.tasks.clear();
+      for (const route of this.reports.values()) route.deliver.discard?.();
+      this.reports.clear();
       this.localJobs.clear();
       this.jobOffers = new WeakMap();
     }
@@ -655,6 +747,7 @@ export class Turns {
     this.guarded = this.unanswered = false;
     if (this.active) this.finish(box, ctx, aborted);
     else this.flush(box, ctx);
+    this.releaseChannels(box);
   }
 
   private finish(box: Mailbox, ctx: ExtensionContext, aborted: boolean, keepOpen = false) {
@@ -702,7 +795,7 @@ export class Turns {
       try {
         if (box.get(id).state === "started") {
           if (interrupted) box.interrupt(id);
-          else if (answer !== undefined) box.respond(id, answer);
+          else if (answer !== undefined) this.respond(box, id, answer);
           else box.hold(id);
         }
       } catch (error) {
