@@ -20,7 +20,7 @@ Requires a trusted terminal UI (TUI), Pi >= 1.10, Node.js >= 22.20, the same OS 
 pi install git:github.com/norepfy/pi-peer
 ```
 
-This is the Git source used by `pibuff`. The npm alternative (`pi install npm:pi-buff-peer`) at 0.9.1 does not include pending reply changes and background contact reservations. Use the same source globally and in projects. Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
+This is the Git source used by `pibuff`. For npm, use `pi install npm:pi-buff-peer` (version 0.10.0 or later). Update Peer and Lark together. **Choose npm or Git. Do not mix them across global and project installs.** Pi 1.10 and 1.12 treat mixed sources as separate packages in trusted projects, which can cause conflicting `--peer-name` flags and competing claims on the same session. Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-peer` or `pi remove git:github.com/norepfy/pi-peer`).
 
 You can install the same source globally and in a project. A trusted project uses its own copy when configured, otherwise the global one. If both are installed, update both so an older global copy cannot claim the session lock during startup.
 
@@ -45,7 +45,7 @@ A saved session remembers its last successful name but releases it immediately o
 
 ### Send a message
 
-In the receiving session, run `/peer name main` or ask Pi to set its peer alias to main and confirm the change. Named sessions appear as just their alias, such as `main`. Only anonymous sessions show a short ID. From another session say “Ask main if any tasks are still running.” You do not need your own alias or to switch sessions.
+In the receiving session, run `/peer name main` or ask Pi to set its peer alias to main. The change takes effect immediately. Named sessions appear as just their alias, such as `main`. Only anonymous sessions show a short ID. From another session say “Ask main if any tasks are still running.” You do not need your own alias or to switch sessions.
 
 **Naming a session lets other local Pi sessions in the same profile send it work.** Incoming messages are normal inputs to its main agent, with its context, tools, permissions and existing approval rules. This can perform actions and incur model charges. Answers return to the originating session. Use only among mutually trusted sessions. Messages are stored in Pi history and the local plaintext database under `<Pi agent dir>/pi-peer`. Restart all sessions sharing this profile together. Incompatible databases are not migrated automatically.
 
@@ -67,7 +67,7 @@ In the receiving session, run `/peer name main` or ask Pi to set its peer alias 
 
 With `pi-lark` and `pi-peer` installed, anyone authorized to use the bot can list and contact peers. Individual access works in DMs and groups; a group grant applies only in that group. Always @mention the bot in a group. Replies go to the original chat and are visible to the whole group there.
 
-To publish a name, say “Set this session’s peer name to alpha.” Only the requester can confirm naming or renaming on the original card. A group shares one session and name. The same resume rules apply.
+To publish a name, say “Set this session’s peer name to alpha.” Setting or changing the name requires no confirmation card. A group shares one session and name. The same resume rules apply.
 
 **Messages, follow-ups and replies go out without a confirmation card.** For example, “Check the build, then ask neo for a review” can be followed by “Also tell them the tests passed.” Pi can rephrase the task and send multiple messages in one turn. It checks the sender’s access for each action and shows the recipient in the tool result, without adding a delivery notice to the chat. To review the wording first, ask Pi for a draft only.
 

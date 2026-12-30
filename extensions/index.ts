@@ -7,7 +7,7 @@ import { Type, type Static } from "typebox";
 import { Turns, label, topic } from "./turns.ts";
 import * as copy from "./copy.ts";
 import type { Destination } from "./turns.ts";
-import { alias, databaseBusy, identity, Mailbox, unnamed, type Mail } from "./mailbox.ts";
+import { alias, databaseBusy, identity, Mailbox, type Mail } from "./mailbox.ts";
 import { showPeer } from "./herdr.ts";
 
 const operations = ["list", "name", "tell", "ask", "reply", "hold", "result", "defer", "route"] as const;
@@ -26,7 +26,7 @@ type Request = Static<typeof parameters>;
 type Origin = {
   reviewKey?: object;
   signal: AbortSignal;
-  authorize(preview?: string, signal?: AbortSignal): Promise<void>;
+  authorize(signal?: AbortSignal): Promise<void>;
   verify?(destination: Destination, signal?: AbortSignal): Promise<void>;
   defer(): Destination;
 };
@@ -132,14 +132,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     } catch { ctx.ui.notify("Peer storage unavailable during cleanup.", "warning"); }
   }
 
-  function free() {
-    current();
-    if (prompts || ctx.ui.getEditorText()) throw Error("Finish the active prompt or draft first.");
-  }
-
-  async function authorize(origin: Origin, signal?: AbortSignal, preview?: string) {
+  async function authorize(origin: Origin, signal?: AbortSignal) {
     const rev = revision;
-    await origin.authorize(preview, signal);
+    await origin.authorize(signal);
     current();
     signal?.throwIfAborted();
     origin.signal.throwIfAborted();
@@ -161,7 +156,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       if (rev !== revision) throw Error("Request changed.");
     };
     if (entry && replyOnly) {
-      if (op === "name") throw Error("Naming requires confirmation during a live chat request.");
+      if (op === "name") throw Error("Naming requires a live chat request.");
       if (op === "list" || op === "result") {
         await turns.checkReview();
         unchanged();
@@ -203,20 +198,11 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
         return { text: box.contacts().map(c => label(c.owner, c.name) + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers." };
       case "name": {
         const value = alias(name);
-        if (call) {
-          const before = box.self();
-          const rev = revision;
-          const preview = `Peer name: ${before?.name ?? unnamed} → ${value}. On resume, this session reclaims the name if available. Local peers can send tasks to this agent with its current tools and permissions.`;
-          if (call.origin) await authorize(call.origin, call.signal, preview);
-          else {
-            free();
-            if (await ctx.ui.select(`Publish this peer name?\n${preview}`,
-              ["Cancel", "Publish"], { signal: call.signal, blockedKind: "permission" }) !== "Publish")
-              throw Error("Cancelled.");
-          }
-          current();
-          call.signal?.throwIfAborted();
-          if (revision !== rev || box.self()?.revision !== before?.revision) throw Error("Session changed.");
+        if (call?.origin) {
+          // A newer local rename or release wins while chat access is being checked.
+          const before = box.self()?.revision;
+          await authorize(call.origin, call.signal);
+          if (box.self()?.revision !== before) throw Error("Session changed.");
         }
         box.name(value);
         refresh();

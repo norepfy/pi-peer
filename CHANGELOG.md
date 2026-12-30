@@ -1,5 +1,10 @@
 # pi-peer
 
+## [0.10.0]
+
+- Set or change the current session's name without another confirmation. Name conflicts and access checks still apply.
+- Keep pending replies and background follow-ups scoped to the original request. Update hosts using the session entry together.
+
 ## [0.9.0]
 
 - Admin DM messages, follow-ups and replies are sent without confirmation cards; only naming or renaming requires approval. Recipients are resolved at delivery and access is checked for each action.
