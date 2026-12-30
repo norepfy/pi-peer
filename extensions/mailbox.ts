@@ -152,14 +152,17 @@ export class Mailbox {
 
   // Claim one FIFO batch before handing anything to Pi. A crash after
   // this transaction leaves an interrupted request, not a second run.
-  take(isolate?: (id: string) => boolean, tasks?: ReadonlyMap<string, object | string>): Delivery[] {
-    if (!this.db.prepare("SELECT 1 FROM chat_events WHERE owner=? LIMIT 1").get(this.owner)) return [];
+  take(isolate?: (id: string) => boolean, tasks?: ReadonlyMap<string, object | string>, messagesOnly = false): Delivery[] {
+    // Steering must not claim a reply (or reopen its parent) in an unrelated turn.
+    const filter = messagesOnly ? "owner=? AND event='message'" : "owner=?";
+    if (!this.db.prepare(`SELECT 1 FROM chat_events WHERE ${filter} LIMIT 1`).get(this.owner)) return [];
     return this.write(() => {
-      const pending = this.db.prepare("SELECT seq,id,event FROM chat_events WHERE owner=? ORDER BY seq")
+      const pending = this.db.prepare(`SELECT seq,id,event FROM chat_events WHERE ${filter} ORDER BY seq`)
         .iterate(this.owner);
       const batch: Delivery[] = [];
       let incoming: boolean | undefined;
       let scope: object | string | undefined;
+      let outstanding: number | undefined;
       let lastSeq: number | undefined;
       for (const row of pending) {
         const { seq, id, event } = row as ChatEvent;
@@ -167,15 +170,14 @@ export class Mailbox {
         const separate = event !== "message" && isolate?.(id);
         if (separate && batch.length) break;
         const mail = this.get(id);
-        // Keep solicited returns with their own live task, never an unrelated
-        // result, progress notice or request. Nested returns resume one at a time.
+        // Results for the same live return address can share one input.
         const task = event !== "message" ? tasks?.get(id) : undefined;
-        if (batch.length && (task !== scope || typeof task === "string")) break;
+        if (batch.length && task !== scope) break;
         scope = task;
         const progress = event === "message" && mail.thread && mail.kind === "tell";
         // A public reply must never include a private result. Progress has no reply route.
         if (!progress) {
-          const reply = event === "message" || (event === "answered" && !!mail.parent);
+          const reply = event === "message" || typeof task === "string" || (event === "answered" && !!mail.parent);
           incoming ??= reply;
           if (incoming !== reply) break;
         }
@@ -188,12 +190,11 @@ export class Mailbox {
         } else if (mail.sender === this.owner && event === mail.state) {
           // Either an onward result or a clarification can arrive first.
           // Keep automatic replies on hold until the last one is consumed.
-          let next = "started";
           if (typeof task === "string" && tasks) {
-            for (const [key, parent] of tasks) {
-              if (key !== id && parent === task) { next = "held"; break; }
-            }
+            outstanding ??= [...tasks.values()].filter(parent => parent === task).length;
+            if (event === "answered") outstanding--;
           }
+          const next = outstanding ? "held" : "started";
           if (event === "interrupted" && typeof task === "string") {
             // An interrupted child may still answer. Offer the held return
             // explicitly without auto-closing it or retrying the child.
@@ -218,7 +219,7 @@ export class Mailbox {
         }
       }
       if (lastSeq !== undefined) {
-        this.db.prepare("DELETE FROM chat_events WHERE owner=? AND seq<=?").run(this.owner, lastSeq);
+        this.db.prepare(`DELETE FROM chat_events WHERE ${filter} AND seq<=?`).run(this.owner, lastSeq);
       }
       return batch;
     });
@@ -409,9 +410,9 @@ export class Mailbox {
     if (!result.changes) throw Error("Not an open request.");
   }
 
-  interrupt() {
+  interrupt(id?: string) {
     if (!this.db.isOpen) return;
     return this.db.prepare(`UPDATE mail SET state='interrupted'
-      WHERE recipient=? AND state='started'`).run(this.owner).changes;
+      WHERE recipient=? AND state='started' AND (? IS NULL OR id=?)`).run(this.owner, id ?? null, id ?? null).changes;
   }
 }

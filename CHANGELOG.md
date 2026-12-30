@@ -1,5 +1,10 @@
 # pi-peer
 
+## [0.11.0]
+
+- Corrections can reach a busy session before its next step. Waiting messages still arrive in batches.
+- Local input no longer closes an open reply or forwards a private answer. Peer results stay separate from steering.
+
 ## [0.10.0]
 
 - Set or change the current session's name without another confirmation. Name conflicts and access checks still apply.

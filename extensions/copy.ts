@@ -6,8 +6,8 @@ import { plain, unnamed } from "./mailbox.ts";
 export const toolDescription =
   "List online peers or set this session's alias with name. Ask or tell with name and text sends work. Ask with thread follows up. " +
   "Outgoing answers arrive automatically. Result with id checks a request; answered does not imply chat delivery. " +
-  "Recipient of an incoming [peer] task only: id=replyTo selects the request. Ask by id for clarification or locally by name for onward work; answers resume the task. " +
-  "Hold postpones your reply silently; tell by id or thread sends progress. Both suppress automatic final text. Locally, wakeId reserves a reply on that job's event. To contact a peer after a scheduled job, defer with wakeId and the intended name or thread, without text. To add another, defer again. To cancel all contacts for the job, use route with mode=cancel and wakeId. Verify the job on wake, then ask each reserved contact once. Reply with id and text answers once.";
+  "For incoming requests, id=replyTo selects the return address, including after other input. Reply with id and text answers once. Ask by id for clarification; locally add name or thread for onward work linked to that return. Hold waits silently; tell by id or thread sends progress. Both suppress automatic final text. " +
+  "Locally, wakeId reserves a held reply for a job event. Defer with wakeId and name or thread reserves one ask on wake. Route with mode=cancel and wakeId releases those reservations.";
 
 export const commands = [
   { value: "name ", label: "name <alias>", description: "Set or rename this session's alias" },
