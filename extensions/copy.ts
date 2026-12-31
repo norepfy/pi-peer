@@ -1,12 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
-import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
-import { plain, unnamed } from "./mailbox.ts";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 
-export const toolDescription =
-  "List peers or set your alias with name. Ask or tell with name and text sends work. Answers arrive automatically; result by id distinguishes chat delivery. " +
-  "For one incoming request just answer. On its job wake, verify then tell with text only to report back, even after answering. No hold needed. " +
-  "For batches select id=replyTo. Reply answers, ask clarifies, tell reports progress, hold waits silently. Defer with wakeId and name reserves a new contact; route cancel releases it.";
+export const toolDescription = "List online peers, name this session, or send text by name.";
 
 export const commands = [
   { value: "name ", label: "name <alias>", description: "Set or rename this session's alias" },
@@ -24,42 +19,3 @@ export const visible = (text: string) =>
   stripVTControlCharacters(text).replace(/(?![\t\n])[\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, "�");
 
 export const tag = (theme: Theme) => theme.fg("customMessageLabel", theme.bold("[peer]"));
-
-const incomingVerbs = new Map([
-  ["ask", "asks"],
-  ["tell", "says"],
-  ["reply", "replies"],
-  ["clarify", "follows up"],
-  ["progress", "reports progress"],
-  ["report", "reports"],
-  ["interrupted", "was interrupted"],
-]);
-const outgoingVerbs = new Map([["ask", "ask"], ["tell", "tell"], ["reply", "reply to"]]);
-
-export function line(theme: Theme, direction: "from" | "to", peer: string, kind: string, body: string | null) {
-  const name = peer.startsWith(unnamed + "#")
-    ? "unnamed peer " + peer.slice(unnamed.length)
-    : peer.replace(/#[a-f0-9]{8}$/, "");
-  const contact = theme.fg("accent", name);
-  const verb = (direction === "from" ? incomingVerbs : outgoingVerbs).get(kind);
-  const phrase = !verb ? `${direction} ${contact} · ${kind}`
-    : direction === "from" ? `${contact} ${verb}` : `${verb} ${contact}`;
-  const header = tag(theme) + " " + phrase;
-  return header + (body ? "\n" + theme.fg("customMessageText", body) : "");
-}
-
-// Render the recorded input, not a second copy or a lookup by today's alias.
-export const incoming: MessageRenderer = (message, { expanded, outputPad }, theme) => {
-  const raw = visible(typeof message.content === "string" ? message.content
-    : message.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"));
-  if (!expanded && raw.startsWith("[peer] ") && raw.includes("\n")) {
-    try {
-      const rows = raw.split("\n").slice(1).map(row => {
-        const { from, kind, text, question } = JSON.parse(row);
-        return line(theme, "from", plain(from), plain(kind), plain(text ?? question, 64_000));
-      });
-      return new Text(rows.join("\n\n"), outputPad, 0);
-    } catch { /* Show unfamiliar transcript formats verbatim. */ }
-  }
-  return new Text(raw, outputPad, 0);
-};
