@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 export const unnamed = "(unnamed)";
 const MAX_FRAME_BYTES = 32 * 1024;
 type Contact = { owner: string; name: string };
-export type Mail = { sender: string; fromName: string; body: string };
+export type Mail = { sender: string; fromName: string; toName: string; body: string };
 
 export const databaseBusy = (error: unknown) =>
   error instanceof Error && "errcode" in error && (error.errcode === 5 || error.errcode === 6);
@@ -91,10 +91,11 @@ function listen(dir: string, owner: string, onMessage: (mail: Mail) => void) {
     socket.on("end", () => {
       try {
         const msg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-        if (typeof msg.sender !== "string" || typeof msg.fromName !== "string" || typeof msg.body !== "string")
+        if (typeof msg.sender !== "string" || typeof msg.fromName !== "string" ||
+            typeof msg.toName !== "string" || typeof msg.body !== "string")
           return socket.destroy();
         const fromName = msg.fromName === unnamed ? unnamed : alias(msg.fromName);
-        onMessage({ sender: msg.sender, fromName, body: plain(msg.body) });
+        onMessage({ sender: msg.sender, fromName, toName: alias(msg.toName), body: plain(msg.body) });
         socket.end("ok");
       } catch {
         socket.destroy();
@@ -272,7 +273,9 @@ export class Mailbox {
     const to = this.db.prepare("SELECT * FROM contacts WHERE key=?").get(key) as Contact | undefined;
     if (!to) throw Error("Unknown or offline peer.");
     if (to.owner === this.owner) throw Error("Choose another peer.");
-    await deliver(socketPath(this.dir, to.owner), { sender: this.owner, fromName: this.self()?.name ?? unnamed, body });
-    return to.name;
+    // Freeze both display names at lookup. Only the resolved owner routes the message.
+    const mail = { sender: this.owner, fromName: this.self()?.name ?? unnamed, toName: to.name, body };
+    await deliver(socketPath(this.dir, to.owner), mail);
+    return mail;
   }
 }

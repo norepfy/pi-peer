@@ -41,13 +41,15 @@ A saved session remembers its last successful name and releases it on exit, cras
 
 `--peer-name` takes precedence on launch. `/peer leave` releases and forgets the name. New sessions and forks start unnamed.
 
+`/peer` and the model’s `peer list` show this session first: `buff *` or `#a1b2c3d4 *`. The eight characters match the hash on your anonymous messages. Other names follow, one per line. Check the list for current identity; history is a snapshot. Peer adds no identity to the system prompt.
+
 **A name is an address, not a permanent identity.** You choose which peers to trust. A new message to `neo` goes to whoever uses that name now, without a warning if it changed hands. Offline sessions cannot receive new messages. A session that Pi has not saved cannot be resumed.
 
 ### Send a message
 
 Run `/peer name main` in the receiving session, or ask Pi to name it. In another session say “Tell main to hold off on publishing.” Send another message to change your mind. Both directions use `send` with a name. Peer never sends assistant output automatically.
 
-Incoming messages show the sender’s name, e.g. `[peer] main`. Unnamed senders include a short hash, e.g. `[peer] (unnamed) #12ab34cd`, to distinguish senders. The hash is neither a name nor proof of identity.
+Both sessions show the same heading, `[peer] neo → buff`, with the message on the next line. A reply shows `[peer] buff → neo`. Renaming a session does not change earlier headings. Anonymous senders appear only as a short hash, e.g. `[peer] #a1b2c3d4 → buff`. It is not an address or proof of identity.
 
 **Use only among mutually trusted sessions.** Incoming messages reach the main model and may cause tool use, file access and charges. Idle sessions start a turn; busy sessions use Pi’s steering mode without submitting the editor draft. A successful send means the online peer accepted the message, not that it was acted on. Clearing the queue or interrupting a run does not trigger a resend.
 

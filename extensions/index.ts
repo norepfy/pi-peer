@@ -25,9 +25,13 @@ type Origin = {
 type Entrance = { ctx: ExtensionContext; current(): Origin };
 const released = "Name released and forgotten.";
 
+const anonymous = (owner: string) => `#${owner.slice(0, 8)}`;
+const sender = (mail: Mail) => mail.fromName === unnamed ? anonymous(mail.sender) : mail.fromName;
+
+const route = (from: string, to: string) => `${from} → ${to}`;
+
 function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, entry?: Entrance, reason?: string) {
   let local = false;
-  let ambient = false;
   let initialUser = false;
   let running = false;
   let revision = 0;
@@ -39,8 +43,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
   const directory = join(getAgentDir(), "pi-peer");
   let store: Mailbox | undefined;
   let retry: NodeJS.Timeout | undefined;
-  let pending: Mail[] = [];
-  let status: string | undefined;
+  let pending: string[] = [];
+  let alias: string | undefined;
   let closed = false;
   let prompts = 0;
 
@@ -49,11 +53,14 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       ctx.sessionManager.getSessionFile() !== file) throw Error("Peer session changed.");
   }
 
+  function updateStatus() {
+    ctx.ui.setStatus("pi-peer", alias && "😎 " + alias);
+  }
+
   function display(name?: string) {
-    const next = name && "😎 " + name;
-    if (status === next) return;
-    ctx.ui.setStatus("pi-peer", next);
-    status = next;
+    if (alias === name) return;
+    alias = name;
+    updateStatus();
     void showPeer(name);
   }
 
@@ -67,9 +74,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       if (idle ? running || ctx.hasPendingMessages() : !running) return;
       const batch = pending;
       pending = [];
-      for (const m of batch) {
-        const from = m.fromName === unnamed ? `${unnamed} #${m.sender.slice(0, 8)}` : m.fromName;
-        const content = `[peer] ${from}\n${m.body}`;
+      for (const content of batch) {
         // A managed host must not mistake a peer for its local operator.
         // Queue a steer synchronously so a later typed correction cannot overtake it.
         if (entry || !idle) pi.sendMessage({ customType: "peer", content, display: true,
@@ -82,7 +87,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
 
   function receive(mail: Mail) {
     if (closed) return;
-    pending.push(mail);
+    pending.push(`[peer] ${route(sender(mail), mail.toName)}\n${mail.body}`);
     flush();
   }
 
@@ -111,6 +116,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     if (!file) throw Error("Use a persistent Pi session.");
     if (!store) {
       store = new Mailbox(directory, owner(), launchName, receive);
+      display(store.self()?.name);
       if (store.notice) ctx.ui.notify(store.notice, "warning");
       if (launchName === null) ctx.ui.notify(released, "info");
     }
@@ -145,11 +151,15 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     const box = mailbox();
     switch (op) {
       case "send": {
-        const to = await box.send(name, text);
-        return { text: "Sent to " + to, to };
+        const mail = await box.send(name, text);
+        return { text: "Sent to " + mail.toName, from: sender(mail), to: mail.toName };
       }
-      case "list":
-        return { text: box.contacts().map(c => c.name + (c.owner === box.owner ? " (you)" : "")).join("\n") || "No online peers." };
+      case "list": {
+        const contacts = box.contacts();
+        const me = contacts.find(c => c.owner === box.owner);
+        const others = contacts.filter(c => c !== me).map(c => c.name);
+        return { text: [(me?.name ?? anonymous(box.owner)) + " *", ...others].join("\n") };
+      }
       case "name": {
         const value = box.name(name);
         revision++;
@@ -193,7 +203,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     },
   });
 
-  pi.registerTool<typeof parameters, { to?: string }, { header?: Text }>({
+  pi.registerTool<typeof parameters, { from?: string; to?: string }, { header?: Text }>({
     name: "peer", label: "Peer", executionMode: "sequential", parameters,
     description: copy.toolDescription,
     renderShell: "self",
@@ -204,9 +214,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       return state.header;
     },
     renderResult(result, { expanded, isPartial }, theme, { args, outputPad, isError, state }) {
-      const to = result.details?.to;
-      if (!expanded && !isPartial && !isError && to && typeof args.op === "string" && typeof args.text === "string") {
-        state.header?.setText(copy.tag(theme) + " Sent to " + theme.fg("accent", copy.visible(to)));
+      const { from, to } = result.details ?? {};
+      if (!expanded && !isPartial && !isError && from && to && args.op === "send" && typeof args.text === "string") {
+        state.header?.setText(copy.tag(theme) + " " + theme.fg("accent", copy.visible(route(from, to))));
         return new Text(theme.fg("customMessageText", copy.visible(args.text)), outputPad, 0);
       }
       const text = copy.visible(result.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"));
@@ -215,11 +225,11 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     async execute(_, request, signal) {
       current();
       const origin = local ? undefined : entry?.current();
-      if (ambient && !origin) throw Error("No permission to contact a peer from this input.");
+      if (entry && !local && !origin) throw Error("No permission to contact a peer from this input.");
       signal?.throwIfAborted();
       if (origin) await authorize(origin, signal);
-      const { text, to } = await action(request);
-      return { content: [{ type: "text", text }], details: { to } };
+      const { text, from, to } = await action(request);
+      return { content: [{ type: "text", text }], details: { from, to } };
     },
   });
 
@@ -227,9 +237,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
   // launch name and a retry must not rename the live session.
   function initialize() {
     try {
-      const box = mailbox();
+      mailbox();
       clearInterval(retry);
-      display(box.self()?.name);
       flush();
     } catch (error) {
       if (databaseBusy(error)) {
@@ -244,7 +253,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       }
       clearInterval(retry);
       ctx.ui.notify((typeof launchName === "string" ? "--peer-name: " : "") + String(error), "error");
-      display(store?.self()?.name);
     }
   }
 
@@ -257,7 +265,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     }
   }
   // A fast restart after a crash can reuse a pane before Herdr notices the old Pi exited.
-  if (!status) void showPeer();
+  if (!alias) void showPeer();
 
   return {
     close,
@@ -269,7 +277,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
       ctx = next;
       entry = entrance;
       revision++;
-      if (status) ctx.ui.setStatus("pi-peer", status);
+      if (alias) updateStatus();
       return true;
     },
     running() { running = true; },
@@ -278,13 +286,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, isBound: () => boolean, 
     message(message: MessageStartEvent["message"]) {
       if (message.role === "assistant") initialUser = false;
       if (message.role === "user" || (message.role === "custom" && (!initialUser || message.customType === "peer"))) {
-        local = message.role === "user" || !entry && message.role === "custom" && message.customType === "peer";
-        ambient = !local;
+        local = message.role === "user";
         revision++;
       }
     },
     settled() {
-      local = ambient = initialUser = running = false;
+      local = initialUser = running = false;
       revision++;
       flush();
     },
